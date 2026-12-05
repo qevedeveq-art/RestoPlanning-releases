@@ -1,0 +1,5 @@
+{
+  "version": "1.1.6",
+  "date": "2026-12-05T19:15:24.157Z",
+  "notes": "- Make the planning grid the main thing on screen\n- Always install the latest published version, and fetch official builds\n"
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'self'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="theme-color" content="#1c3630">
+    <meta name="description" content="Planning du personnel de restaurant, données chiffrées sur cet ordinateur.">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>RestoPlanning</title>
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <div id="app"></div>
+    <dialog id="modal"><div id="modal-content"></div></dialog>
+    <dialog id="confirm-modal"><div id="confirm-content"></div></dialog>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script type="module" src="./pwa.js"></script>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
