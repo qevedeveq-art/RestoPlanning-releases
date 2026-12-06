@@ -1,5 +1,5 @@
 {
-  "version": "1.1.7",
-  "date": "2026-12-06T21:23:52.073Z",
-  "notes": "- Add non-interactive script to store the signing key in the macOS keychain, delete the file and publish\n- Use the publisher's release signing key\n- Add one-click signing setup script (key, GitHub secret, commit, cleanup)\n- Move finance, payroll and daily-ops screens from app.js into screens.js\n- Tablet: let shift times wrap on two lines instead of being cut\n- Phase 4: opening/closing and HACCP checklists, logbook, HR reminders, tips split, GDPR export and erasure\n- Phase 3: per-employee .ics calendar, dated events with staffing boost, productivity target, 12-month dashboard\n- Typed absences, French holidays, paid-leave balance, detailed payroll export and month closing\n- Replace inline styles blocked by the CSP with classes (fixes daily timeline bars); add escaping and CSP guard tests\n- Add optional recovery key (random data key wrapped by password and recovery code)\n- Keep salaries and revenue out of clear-text exports by default\n- Auto-lock after inactivity (default 10 minutes, configurable)\n- Add local signing-key setup script (private key never leaves the publisher's machine)\n- Sign update manifests with Ed25519 and refuse unsigned ones; pin Actions, add Dependabot and audit\n- Add revenue entry and labor cost to revenue ratio with target alert\n- Add estimated labor cost: hourly rate, employer charges, cost row and payroll exports\n"
+  "version": "1.1.8",
+  "date": "2026-12-06T22:11:40.533Z",
+  "notes": "- Dependabot: group monthly updates, handle major Actions upgrades manually\n- Bump electron from 45.5.0 to 45.6.1\n- Move workflow actions to Node 24 releases (pinned); update handoff notes\n"
 }
