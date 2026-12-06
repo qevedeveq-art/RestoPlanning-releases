@@ -2338,6 +2338,7 @@ textarea {
 }
 
 @media print {
+  .cost-row,
   .sidebar,
   .topbar,
   .page-head .actions,
@@ -2519,4 +2520,95 @@ textarea {
   .schedule .shift { line-height: 16px; padding: 1px 6px; margin-bottom: 2px; }
   .schedule thead th { padding-top: 4px; padding-bottom: 4px; }
   .schedule .cell-actions .add-cell, .schedule .dup-cell-btn { height: 17px; }
+}
+
+/* Ligne « Coût estimé » sous la grille */
+.schedule tfoot tr.cost-row th,
+.schedule tfoot tr.cost-row td {
+  color: var(--ink-soft);
+  font-weight: 500;
+  border-top: 1px dashed #cfd9cb;
+  white-space: nowrap;
+}
+.schedule tfoot tr.cost-row th small { font-weight: 400; }
+
+.schedule tfoot tr.ratio-row td.over { color: var(--amber-fg); font-weight: 700; }
+.schedule tfoot tr.ratio-row .text-button { font-size: 0.85em; padding: 0 2px; }
+.revenue-table input { width: 100%; min-width: 90px; }
+
+.inline-check { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; font-weight: 500; }
+.inline-check input { width: auto; }
+
+.recovery-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+  padding: 16px;
+  border: 2px dashed var(--ink-soft);
+  border-radius: 10px;
+  user-select: all;
+  word-break: break-all;
+}
+
+/* Anciennes mises en forme en ligne, bloquées par la CSP style-src 'self' : classes équivalentes. */
+.st-002535.st-002535 { margin-top:12px; }
+.st-0a78e2.st-0a78e2 { line-height:1.8; font-size:12.5px; }
+.st-0f9ed7.st-0f9ed7 { margin:6px 0 0; }
+.st-11305a.st-11305a { white-space:pre-line; }
+.st-128ab1.st-128ab1 { max-width:260px; margin-top:8px; }
+.st-1386d5.st-1386d5 { margin:0; }
+.st-398720.st-398720 { margin-top:14px; margin-bottom:0; }
+.st-3c9b16.st-3c9b16 { margin-top:0; margin-bottom:14px; }
+.st-48005b.st-48005b { margin-top:0; margin-bottom:10px; }
+.st-4e4256.st-4e4256 { font-size:12px; color:var(--amber-fg); }
+.st-52fb24.st-52fb24 { display:none; margin-top:12px; margin-bottom:0; }
+.st-53896a.st-53896a { margin-top:0; }
+.st-553a64.st-553a64 { margin-top:14px; }
+.st-5677b9.st-5677b9 { display:inline; }
+.st-617963.st-617963 { margin-bottom:14px; }
+.st-6a11a0.st-6a11a0 { margin:12px 0; }
+.st-6afcad.st-6afcad { max-width:490px; }
+.st-6bfd51.st-6bfd51 { font-size:14px; margin:16px 0 6px; }
+.st-6f151e.st-6f151e { font-size:14px; margin:18px 0 6px; }
+.st-87f012.st-87f012 { margin-top:2px; margin-bottom:6px; }
+.st-8e8697.st-8e8697 { margin-bottom:16px; }
+.st-9e3c4c.st-9e3c4c { margin-top:6px; }
+.st-a18ac8.st-a18ac8 { margin-top:4px; }
+.st-a58b07.st-a58b07 { margin-bottom:4px; }
+.st-a7409f.st-a7409f { margin-bottom:10px; }
+.st-d0fa8b.st-d0fa8b { margin:6px 0 14px; }
+.st-d3e0fe.st-d3e0fe { margin-top:4px; display:flex; gap:3px; }
+.st-d43169.st-d43169 { margin-top:8px; }
+.st-d51702.st-d51702 { margin-bottom:8px; }
+.st-d8f2f7.st-d8f2f7 { margin-top:0; margin-bottom:12px; }
+.st-dd3a86.st-dd3a86 { display:inline; opacity:.8; }
+.st-de3c70.st-de3c70 { margin-bottom:14px; padding:14px 18px; background:var(--amber-bg); border-color:#efd5a3; }
+.st-f20630.st-f20630 { display:block; font-weight:500; color:var(--ink-muted); font-size:10px; }
+.st-ff0d4c.st-ff0d4c { display:inline-flex; align-items:center; gap:3px; }
+
+.pill.holiday { background: var(--amber-bg); color: var(--amber-fg); }
+
+.report-table td small { display: block; }
+.report-table td:not(:first-child) { white-space: nowrap; }
+
+.pill.event { background: var(--surface-2, #eef3ec); color: var(--ink); border: 1px solid #cfd9cb; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.dashboard-table meter { display: block; width: 100%; height: 6px; margin-top: 4px; }
+.dashboard-table td.over { color: var(--amber-fg); font-weight: 700; }
+
+fieldset.checklist { border: 1px solid #cfd9cb; border-radius: 10px; padding: 12px 16px; margin: 0 0 14px; }
+fieldset.checklist legend { font-weight: 700; padding: 0 6px; }
+.checklist .checkline { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.temp-input { width: 90px !important; margin-left: auto; }
+.ok-text { color: var(--green-fg, #2f6b3f); }
+.over-text { color: var(--amber-fg); }
+.logbook-line span { display: block; }
+.logbook-text { white-space: pre-line; margin-top: 4px; }
+button.danger { color: #b42318; border-color: #f0c2bd; }
+
+/* Tablette : l'horaire passe sur deux lignes plutôt que d'être tronqué */
+@media screen and (max-width: 1180px) {
+  .schedule .shift strong { white-space: normal; overflow: visible; text-overflow: clip; line-height: 13px; }
+  .schedule .shift-top { align-items: flex-start; }
 }

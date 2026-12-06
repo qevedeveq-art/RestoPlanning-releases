@@ -1,8 +1,8 @@
 // Service worker de RestoPlanning (édition web) : met le programme en cache pour
 // fonctionner hors ligne. Une nouvelle version attend l'accord de l'utilisateur.
-const VERSION = "1.1.6";
+const VERSION = "1.1.7";
 const CACHE = `restoplanning-${VERSION}`;
-const FILES = ["./","./index.html","./app.js","./pwa.js","./storage.js","./core.js","./style.css","./manifest.webmanifest","./icons/apple-touch-icon.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png"];
+const FILES = ["./","./index.html","./app.js","./screens.js","./pwa.js","./storage.js","./core.js","./payroll.js","./share.js","./annexes.js","./style.css","./manifest.webmanifest","./icons/apple-touch-icon.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png"];
 
 self.addEventListener('install', event => {
   event.waitUntil(

@@ -1,6 +1,6 @@
 // Édition web installable (PWA) : fonctionnement hors ligne et mises à jour.
 // Les données restent chiffrées dans ce navigateur ; seul le programme est téléchargé.
-const VERSION = "1.1.6";
+const VERSION = "1.1.7";
 
 let registration = null;
 const ready = (async () => {

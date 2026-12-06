@@ -1,4 +1,5 @@
 import { generateScenarios, hcrDefaultMaxDailyHours } from './core.js';
+import { DEFAULT_CHECKLISTS } from './annexes.js';
 
 // Basculé automatiquement à true lors du build de l'application de bureau (scripts/build.js).
 export const STATIC_MODE = true;
@@ -18,6 +19,10 @@ const dec = new TextDecoder();
 let key = null;
 let unlocked = null;
 let version = null;
+// Coffre avec clé de secours : une clé de données aléatoire (DEK) chiffre l'état ; elle est
+// elle-même chiffrée par le mot de passe (pw) et par la clé de secours (rec).
+let dekRaw = null;
+let wraps = null;
 
 export function b64(bytes) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -36,6 +41,46 @@ export function unb64(str) {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateRecoveryCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  const chars = Array.from(bytes, b => RECOVERY_ALPHABET[b & 31]).join('');
+  return chars.match(/.{4}/g).join('-');
+}
+
+export function normalizeRecoveryCode(code) {
+  return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+const isDekVault = envelope => Boolean(envelope?.pw && typeof envelope.pw.cipher === 'string');
+
+async function aesEncrypt(cryptoKey, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, bytes);
+  return { iv: b64(iv), cipher: b64(cipher) };
+}
+
+async function aesDecrypt(cryptoKey, blob) {
+  return new Uint8Array(
+    await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(blob.iv) }, cryptoKey, unb64(blob.cipher))
+  );
+}
+
+const importDek = raw =>
+  crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+
+// Ouvre une enveloppe (coffre ou sauvegarde) avec le mot de passe, dans les deux formats.
+async function openEnvelope(envelope, password) {
+  const kek = await derive(password, unb64(envelope.salt));
+  if (isDekVault(envelope)) {
+    const raw = await aesDecrypt(kek, envelope.pw);
+    const stateKey = await importDek(raw);
+    return { stateKey, raw, plain: await aesDecrypt(stateKey, envelope) };
+  }
+  return { stateKey: kek, raw: null, plain: await aesDecrypt(kek, envelope) };
 }
 
 async function derive(password, salt) {
@@ -86,6 +131,7 @@ export function initialState() {
     publishedSnapshots: {},
     templates: [],
     history: [],
+    revenue: {},
   };
 }
 
@@ -125,10 +171,52 @@ export function normalizeState(x) {
       ...e,
       maxDaily: e.maxDaily ?? hcrDefault,
       workSlots: Array.isArray(e.workSlots) ? e.workSlots : [],
+      hourlyRate: Number(e.hourlyRate) > 0 ? Number(e.hourlyRate) : null,
+      cpStartDate: /^\d{4}-\d{2}-\d{2}$/.test(e.cpStartDate || '') ? e.cpStartDate : null,
+      ...Object.fromEntries(
+        ['trialEndDate', 'contractEndDate', 'medicalVisitDate', 'trainingDate'].map(k => [
+          k,
+          /^\d{4}-\d{2}-\d{2}$/.test(e[k] || '') ? e[k] : null,
+        ])
+      ),
+      trainingLabel: typeof e.trainingLabel === 'string' ? e.trainingLabel.slice(0, 80) : '',
+      cpStartBalance: Number.isFinite(Number(e.cpStartBalance)) && e.cpStartBalance !== null && e.cpStartBalance !== '' ? Number(e.cpStartBalance) : null,
     };
   });
+  next.settings.employerChargesPercent = Math.min(100, Math.max(0, Number(next.settings.employerChargesPercent) || 0));
+  next.settings.laborRatioTarget = Math.min(100, Math.max(0, Number(next.settings.laborRatioTarget) || 0));
+  const rawRevenue = next.revenue && typeof next.revenue === 'object' && !Array.isArray(next.revenue) ? next.revenue : {};
+  const money = v => (Number(v) > 0 && Number.isFinite(Number(v)) ? Number(v) : null);
+  next.revenue = Object.fromEntries(
+    Object.entries(rawRevenue)
+      .filter(([d]) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .map(([d, r]) => [d, { forecast: money(r?.forecast), actual: money(r?.actual) }])
+      .filter(([, r]) => r.forecast !== null || r.actual !== null)
+  );
+  {
+    const lock = Number(next.settings.autoLockMinutes ?? 10);
+    next.settings.autoLockMinutes = Number.isFinite(lock) ? Math.min(240, Math.max(0, Math.round(lock))) : 10;
+  }
   next.settings.hcrMaxDailyMigrated = true;
   next.openShifts = Array.isArray(next.openShifts) ? next.openShifts : [];
+  const absenceTypes = ['cp', 'repos', 'maladie', 'formation', 'familial', 'sans_solde', 'indispo'];
+  next.absences = (next.absences || []).map(a => ({ ...a, type: absenceTypes.includes(a.type) ? a.type : 'indispo' }));
+  next.events = Array.isArray(next.events)
+    ? next.events
+        .filter(ev => ev && /^\d{4}-\d{2}-\d{2}$/.test(ev.date || '') && typeof ev.label === 'string')
+        .map(ev => ({ ...ev, count: Math.max(0, Math.min(50, Math.round(Number(ev.count) || 0))) }))
+    : [];
+  next.settings.productivityTarget = Number(next.settings.productivityTarget) > 0 ? Number(next.settings.productivityTarget) : null;
+  next.logbook = Array.isArray(next.logbook) ? next.logbook.filter(x => x && typeof x.text === 'string').slice(-500) : [];
+  next.checklistLogs =
+    next.checklistLogs && typeof next.checklistLogs === 'object' && !Array.isArray(next.checklistLogs)
+      ? Object.fromEntries(Object.entries(next.checklistLogs).sort().slice(-2000))
+      : {};
+  if (!Array.isArray(next.settings.checklists) || !next.settings.checklists.length) {
+    next.settings.checklists = structuredClone(DEFAULT_CHECKLISTS);
+  }
+  next.closedMonths = Array.isArray(next.closedMonths) ? next.closedMonths.filter(m => /^\d{4}-\d{2}$/.test(m)) : [];
+  next.settings.payroll = next.settings.payroll && typeof next.settings.payroll === 'object' ? next.settings.payroll : {};
   next.publishedAt = next.publishedAt && typeof next.publishedAt === 'object' && !Array.isArray(next.publishedAt) ? next.publishedAt : {};
   next.templates = Array.isArray(next.templates) ? next.templates : [];
   next.history = Array.isArray(next.history) ? next.history.slice(-2000) : [];
@@ -251,6 +339,7 @@ async function persist(overrideSaltB64 = null) {
     salt: saltB64,
     iv: b64(iv),
     cipher: b64(cipher),
+    ...(dekRaw && wraps?.pw ? { pw: wraps.pw, ...(wraps.rec ? { rec: wraps.rec } : {}) } : {}),
     lastBackupAt: unlocked?.settings?.lastBackupAt || stored.lastBackupAt || null,
   });
   await writeRawVault(next);
@@ -334,9 +423,12 @@ export async function staticApi(path, method = 'GET', data) {
     }
     const raw = await readRawVault();
     let lastBackupAt = null;
+    let hasRecovery = false;
     if (raw) {
       try {
-        lastBackupAt = JSON.parse(raw).lastBackupAt || null;
+        const parsed = JSON.parse(raw);
+        lastBackupAt = parsed.lastBackupAt || null;
+        hasRecovery = Boolean(parsed.rec?.cipher);
       } catch {
         lastBackupAt = null;
       }
@@ -345,6 +437,7 @@ export async function staticApi(path, method = 'GET', data) {
       initialized: Boolean(raw),
       logged: Boolean(key),
       lastBackupAt,
+      hasRecovery,
       ...demoState,
     };
   }
@@ -383,19 +476,49 @@ export async function staticApi(path, method = 'GET', data) {
     }
     try {
       const stored = JSON.parse(raw);
-      const candidate = await derive(data.password, unb64(stored.salt));
-      const plaintext = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: unb64(stored.iv) },
-        candidate,
-        unb64(stored.cipher)
-      );
-      unlocked = normalizeState(JSON.parse(dec.decode(plaintext)));
-      key = candidate;
+      const opened = await openEnvelope(stored, data.password);
+      unlocked = normalizeState(JSON.parse(dec.decode(opened.plain)));
+      key = opened.stateKey;
+      dekRaw = opened.raw;
+      wraps = opened.raw ? { pw: stored.pw, rec: stored.rec || null } : null;
       version = raw;
       return { ok: true };
     } catch {
       throw new Error('Mot de passe incorrect ou données endommagées.');
     }
+  }
+
+  if (path === 'recover' && method === 'POST') {
+    const { code, newPassword } = data || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 10 || newPassword.length > 256) {
+      throw new Error('Le nouveau mot de passe doit contenir entre 10 et 256 caractères.');
+    }
+    const raw = await readRawVault();
+    const stored = raw ? JSON.parse(raw) : null;
+    if (!stored?.rec?.cipher) throw new Error('Aucune clé de secours n’a été créée pour ce coffre.');
+    let recovered;
+    let plain;
+    try {
+      const rk = await derive(normalizeRecoveryCode(code), unb64(stored.rec.salt));
+      recovered = await aesDecrypt(rk, stored.rec);
+      plain = await aesDecrypt(await importDek(recovered), stored);
+    } catch {
+      throw new Error('Clé de secours incorrecte.');
+    }
+    const newSalt = crypto.getRandomValues(new Uint8Array(16));
+    const previous = { key, unlocked, version, dekRaw, wraps };
+    try {
+      unlocked = normalizeState(JSON.parse(dec.decode(plain)));
+      dekRaw = recovered;
+      key = await importDek(recovered);
+      wraps = { pw: await aesEncrypt(await derive(newPassword, newSalt), recovered), rec: stored.rec };
+      version = raw;
+      await persist(b64(newSalt));
+    } catch (e) {
+      ({ key, unlocked, version, dekRaw, wraps } = previous);
+      throw e;
+    }
+    return { ok: true };
   }
 
   if (!key) throw new Error('Connexion nécessaire.');
@@ -408,25 +531,60 @@ export async function staticApi(path, method = 'GET', data) {
     const raw = await readRawVault();
     const stored = JSON.parse(raw);
     try {
-      const verifyKey = await derive(String(currentPassword || ''), unb64(stored.salt));
-      await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: unb64(stored.iv) },
-        verifyKey,
-        unb64(stored.cipher)
-      );
+      await openEnvelope(stored, String(currentPassword || ''));
     } catch {
       throw new Error('Le mot de passe actuel est incorrect.');
     }
     const newSalt = crypto.getRandomValues(new Uint8Array(16));
     const oldKey = key;
+    const oldWraps = wraps;
     try {
-      key = await derive(newPassword, newSalt);
+      if (dekRaw) {
+        // La clé de données ne change pas : seul son emballage par le mot de passe est refait.
+        wraps = { ...wraps, pw: await aesEncrypt(await derive(newPassword, newSalt), dekRaw) };
+      } else {
+        key = await derive(newPassword, newSalt);
+      }
       await persist(b64(newSalt));
     } catch (e) {
       key = oldKey;
+      wraps = oldWraps;
       throw e;
     }
     return { ok: true };
+  }
+
+  if (path === 'recovery-key' && method === 'POST') {
+    const raw = await readRawVault();
+    const stored = JSON.parse(raw);
+    try {
+      await openEnvelope(stored, String(data?.password || ''));
+    } catch {
+      throw new Error('Mot de passe incorrect.');
+    }
+    const previous = { key, dekRaw, wraps };
+    const code = generateRecoveryCode();
+    try {
+      let saltB64 = stored.salt;
+      if (!dekRaw) {
+        // Passage au format avec clé de données : l'état est re-chiffré par une clé aléatoire.
+        dekRaw = crypto.getRandomValues(new Uint8Array(32));
+        key = await importDek(dekRaw);
+        const pwSalt = crypto.getRandomValues(new Uint8Array(16));
+        saltB64 = b64(pwSalt);
+        wraps = { pw: await aesEncrypt(await derive(data.password, pwSalt), dekRaw) };
+      }
+      const recSalt = crypto.getRandomValues(new Uint8Array(16));
+      wraps = {
+        ...wraps,
+        rec: { salt: b64(recSalt), ...(await aesEncrypt(await derive(normalizeRecoveryCode(code), recSalt), dekRaw)) },
+      };
+      await persist(saltB64);
+    } catch (e) {
+      ({ key, dekRaw, wraps } = previous);
+      throw e;
+    }
+    return { code };
   }
 
   if (path === 'backup' && method === 'GET') {
@@ -443,13 +601,8 @@ export async function staticApi(path, method = 'GET', data) {
     }
     let restored;
     try {
-      const backupKey = await derive(data.password, unb64(backup.salt));
-      const plaintext = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: unb64(backup.iv) },
-        backupKey,
-        unb64(backup.cipher)
-      );
-      restored = JSON.parse(dec.decode(plaintext));
+      const opened = await openEnvelope(backup, data.password);
+      restored = JSON.parse(dec.decode(opened.plain));
     } catch {
       throw new Error('Mot de passe de sauvegarde incorrect ou fichier endommagé.');
     }
@@ -471,6 +624,8 @@ export async function staticApi(path, method = 'GET', data) {
     key = null;
     unlocked = null;
     version = null;
+    dekRaw = null;
+    wraps = null;
     return { ok: true };
   }
 
@@ -569,6 +724,10 @@ export async function unpackTransferPayload(envelope, transferPassword = '') {
 export function buildInstanceExportState(sourceState, { scope = 'all', from = '', to = '' } = {}) {
   const cloned = normalizeState(sourceState);
   if (scope === 'config') {
+    cloned.revenue = {};
+    cloned.events = [];
+    cloned.logbook = [];
+    cloned.checklistLogs = {};
     cloned.shifts = [];
     cloned.openShifts = [];
     cloned.published = [];
@@ -581,6 +740,8 @@ export function buildInstanceExportState(sourceState, { scope = 'all', from = ''
     cloned.shifts = cloned.shifts.filter(s => s.date >= from && s.date < to);
     cloned.openShifts = cloned.openShifts.filter(s => s.date >= from && s.date < to);
     cloned.absences = cloned.absences.filter(a => a.end >= from && a.start < to);
+    cloned.revenue = Object.fromEntries(Object.entries(cloned.revenue).filter(([d]) => d >= from && d < to));
+    cloned.events = cloned.events.filter(ev => ev.date >= from && ev.date < to);
     cloned.published = cloned.published.filter(w => w >= from && w < to);
     cloned.publishedAt = Object.fromEntries(Object.entries(cloned.publishedAt).filter(([w]) => w >= from && w < to));
     cloned.publishedSnapshots = {};
@@ -588,6 +749,14 @@ export function buildInstanceExportState(sourceState, { scope = 'all', from = ''
     return cloned;
   }
   return cloned;
+}
+
+// Retire les données financières (taux horaires, chiffre d'affaires) d'un export en clair.
+export function stripFinancialData(sourceState) {
+  const next = structuredClone(sourceState);
+  next.employees = (next.employees || []).map(e => ({ ...e, hourlyRate: null }));
+  next.revenue = {};
+  return next;
 }
 
 export function mergeInstanceState(currentState, incomingRaw, { replaceDates = false } = {}) {
@@ -629,6 +798,9 @@ export function mergeInstanceState(currentState, incomingRaw, { replaceDates = f
       match.roles = [...new Set([...(match.roles || []), ...(incEmp.roles || [])])];
       if ((!match.workSlots || !match.workSlots.length) && incEmp.workSlots?.length) {
         match.workSlots = structuredClone(incEmp.workSlots);
+      }
+      if (!(Number(match.hourlyRate) > 0) && Number(incEmp.hourlyRate) > 0) {
+        match.hourlyRate = Number(incEmp.hourlyRate);
       }
     } else {
       const newId = incEmp.id || crypto.randomUUID();
@@ -690,6 +862,21 @@ export function mergeInstanceState(currentState, incomingRaw, { replaceDates = f
         shiftKeys.add(k);
       }
     }
+  }
+
+  // 7. Événements (sans doublon date + libellé)
+  const evKeys = new Set(target.events.map(ev => `${ev.date}|${ev.label}`));
+  for (const ev of incoming.events || []) {
+    const k = `${ev.date}|${ev.label}`;
+    if (!evKeys.has(k)) {
+      target.events.push({ ...ev, id: crypto.randomUUID() });
+      evKeys.add(k);
+    }
+  }
+
+  // 8. Chiffre d'affaires : complète les jours absents (ou remplace en mode Remplacer)
+  for (const [d, r] of Object.entries(incoming.revenue || {})) {
+    if (replaceDates || !target.revenue[d]) target.revenue[d] = { ...r };
   }
 
   const openIds = new Set(target.openShifts.map(s => s.id));

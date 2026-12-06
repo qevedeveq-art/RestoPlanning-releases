@@ -19,7 +19,36 @@ import {
   reconciliationCategory,
   hasShiftEnded,
   publicationChanges,
+  requirementsFor,
+  laborCost,
+  hasLaborCost,
+  dayRevenue,
+  periodLaborRatio,
 } from './core.js';
+import {
+  ABSENCE_TYPES,
+  absenceTypeLabel,
+  holidayName,
+  payrollSettings,
+  payrollBreakdown,
+  cpBalance,
+} from './payroll.js';
+import { buildIcs } from './share.js';
+import {
+  renderCostRow,
+  renderRatioRow,
+  revenueModal,
+  renderPayrollPanel,
+  renderDailyOpsPanel,
+  checklistsModal,
+  checklistsEditModal,
+  logbookModal,
+  tipsModal,
+  eventsModal,
+  dashboardModal,
+  bindModules,
+} from './screens.js';
+import { HR_DATES, hrReminders, distributeTips, isTemperatureItem, checklistProgress } from './annexes.js';
 import {
   STATIC_MODE,
   COPYRIGHT_SIGNATURE,
@@ -28,6 +57,7 @@ import {
   packTransferPayload,
   unpackTransferPayload,
   buildInstanceExportState,
+  stripFinancialData,
   mergeInstanceState,
 } from './storage.js';
 
@@ -167,6 +197,8 @@ const short = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
 const fmt = d =>
   new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 const hours = m => `${Math.floor(m / 60)} h ${String(Math.round(m) % 60).padStart(2, '0')}`;
+const euros = n =>
+  Number(n || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
 const clock = m =>
   `${String(Math.floor((((m % 1440) + 1440) % 1440) / 60)).padStart(2, '0')}:${String(
     ((m % 60) + 60) % 60
@@ -247,7 +279,7 @@ function askConfirm(title, message, confirmLabel = 'Confirmer', isDanger = false
         <div><span class="eyebrow">CONFIRMATION</span><h2>${esc(title)}</h2></div>
         <button type="button" class="icon" data-confirm-cancel aria-label="Fermer">×</button>
       </div>
-      <p style="white-space:pre-line">${esc(message)}</p>
+      <p class="st-11305a">${esc(message)}</p>
       <div class="form-actions">
         <button type="button" class="secondary" data-confirm-cancel>Annuler</button>
         <button type="button" class="${isDanger ? 'danger' : 'primary'}" data-confirm-ok>${esc(
@@ -303,6 +335,19 @@ async function save({ recordUndo = true } = {}) {
       for (const [sid, shift] of old) {
         if (!current.has(sid))
           changes.push({ type: 'Suppression', date: shift.date, employeeId: shift.employeeId });
+      }
+      const closed = new Set(state.closedMonths || []);
+      const blocked = changes.filter(c => closed.has(String(c.date).slice(0, 7)));
+      if (blocked.length) {
+        if (recordUndo) undoStack.pop();
+        state = structuredClone(savedState);
+        saveStatus = 'saved';
+        render();
+        toast(
+          `Mois clôturé (${[...new Set(blocked.map(c => String(c.date).slice(0, 7)))].join(', ')}) : rouvrez-le depuis le Bilan mensuel pour le modifier.`,
+          'warn'
+        );
+        return false;
       }
       if (changes.length) {
         state.history = [
@@ -362,7 +407,7 @@ function weekbar() {
 
 function gaps() {
   return Array.from({ length: 7 }, (_, i) =>
-    coverage(state.requirements, state.shifts, addDays(week, i), state.settings)
+    coverage(requirementsFor(state), state.shifts, addDays(week, i), state.settings)
   ).flat();
 }
 
@@ -376,7 +421,7 @@ function renderCoverageByDay(closuresSet) {
     const d = addDays(week, i);
     const label = `<strong>${short[day(d)]} ${fmt(d)}</strong>`;
     if (closuresSet.has(d)) return `<div class="coverage-day">${label}<span class="pill muted">Fermé</span></div>`;
-    const missing = coverage(state.requirements, state.shifts, d, state.settings).filter(
+    const missing = coverage(requirementsFor(state), state.shifts, d, state.settings).filter(
       g => roleFilter === 'all' || g.role === roleFilter
     );
     total += missing.reduce((a, g) => a + g.missing, 0);
@@ -761,14 +806,14 @@ function renderStaffingAdvisorSection(diag) {
   if (!diag.configured) {
     return `
       <section class="panel advisor-panel">
-        <div class="panel-title" style="margin-bottom:8px">
+        <div class="panel-title st-d51702">
           <div>
             <div class="eyebrow">ESTIMATION D’EFFECTIF ET D’HEURES</div>
             <h2>Recommandations d’effectif</h2>
           </div>
           <button type="button" class="secondary small" data-view="settings">Configurer l’ouverture →</button>
         </div>
-        <p class="footnote" style="margin-top:0">Ajoutez les horaires d’ouverture de l’établissement ou vos besoins par service dans <strong>Restaurant</strong> pour calculer automatiquement le personnel manquant et les heures supplémentaires à prévoir.</p>
+        <p class="footnote st-53896a">Ajoutez les horaires d’ouverture de l’établissement ou vos besoins par service dans <strong>Restaurant</strong> pour calculer automatiquement le personnel manquant et les heures supplémentaires à prévoir.</p>
       </section>`;
   }
 
@@ -937,6 +982,7 @@ function dashboard() {
       ? '<p class="footnote" role="status">Couverture à confirmer : certaines pauses n’ont pas d’horaire précis et ne sont pas déduites de la couverture par créneau.</p>'
       : ''}
     ${renderStaffingAdvisorSection(diag)}
+    ${renderDailyOpsPanel(todayStr)}
     <div class="dashboard-grid">
       <section class="panel">
         <div class="panel-title">
@@ -991,7 +1037,7 @@ function dashboard() {
                     eById(s.employeeId)
                   )}</strong> · ${esc(s.role)}</span>
               <strong>${esc(s.start)} – ${esc(s.end)}${
-                    s.pause ? ` <small style="display:inline">(${s.pause}m pause)</small>` : ''
+                    s.pause ? ` <small class="st-5677b9">(${s.pause}m pause)</small>` : ''
                   }</strong>
             </div>`
                 )
@@ -1014,7 +1060,7 @@ function dashboard() {
 }
 
 function renderDailyGantt(targetDate, visibleEmployees, allShifts) {
-  const dayGaps = coverage(state.requirements, state.shifts, targetDate, state.settings).filter(
+  const dayGaps = coverage(requirementsFor(state), state.shifts, targetDate, state.settings).filter(
     g => roleFilter === 'all' || g.role === roleFilter
   );
   const spanMinutes = 20 * 60; // 06:00 -> 02:00 (+1j)
@@ -1042,11 +1088,11 @@ function renderDailyGantt(targetDate, visibleEmployees, allShifts) {
   return `
     ${
       dayGaps.length
-        ? `<div class="panel" style="margin-bottom:14px;padding:14px 18px;background:var(--amber-bg);border-color:#efd5a3">
-            <strong style="font-size:12px;color:var(--amber-fg)">Renforts manquants le ${
+        ? `<div class="panel st-de3c70">
+            <strong class="st-4e4256">Renforts manquants le ${
               days[day(targetDate)]
             } ${fmt(targetDate)} :</strong>
-            <div class="chip-group" style="margin-top:8px">
+            <div class="chip-group st-d43169">
               ${dayGaps
                 .map(
                   g =>
@@ -1098,11 +1144,11 @@ function renderDailyGantt(targetDate, visibleEmployees, allShifts) {
                         if (ps < rawS) ps += 1440;
                         const pLeft = Math.max(0, ((ps - rawS) / (rawE - rawS)) * 100);
                         const pWidth = Math.min(100 - pLeft, (s.pause / (rawE - rawS)) * 100);
-                        pauseHtml = `<span class="gantt-pause" style="left:${pLeft}%;width:${pWidth}%"></span>`;
+                        pauseHtml = `<span class="gantt-pause" data-pos-left="${pLeft}" data-pos-width="${pWidth}"></span>`;
                       }
                       return `<button type="button" class="gantt-bar ${roleTheme(
                         s.role
-                      )}" style="left:${left}%;width:${width}%" data-edit-shift="${
+                      )}" data-pos-left="${left}" data-pos-width="${width}" data-edit-shift="${
                         s.id
                       }" title="${esc(
                         `${s.start}–${s.end} (${s.role})${
@@ -1117,7 +1163,7 @@ function renderDailyGantt(targetDate, visibleEmployees, allShifts) {
                     })
                     .join('')}
                 </div>
-                <div>${dayTotal ? hours(Math.round(dayTotal)) : '—'}<small style="display:block;font-weight:500;color:var(--ink-muted);font-size:10px">Mois : ${hours(
+                <div>${dayTotal ? hours(Math.round(dayTotal)) : '—'}<small class="st-f20630">Mois : ${hours(
               mSum.effectiveMinutes
             )}</small></div>
               </div>`;
@@ -1143,7 +1189,7 @@ function renderSlotPalette() {
             }" draggable="true" data-slot-key="${key}" title="Glissez sur une case ou cliquez pour activer le pinceau rapide">
               <span class="palette-grip">⠿</span>
               <span><strong>${esc(sl.label)}</strong> ${esc(sl.start)}–${esc(sl.end)}${
-              sl.pause ? ` <small style="display:inline;opacity:.8">(${sl.pause}m)</small>` : ''
+              sl.pause ? ` <small class="st-dd3a86">(${sl.pause}m)</small>` : ''
             }</span>
             </button>`;
           })
@@ -1288,6 +1334,10 @@ function planning() {
           <button type="button" class="secondary small" data-action="templates">Modèles</button>
           <button type="button" class="secondary small" data-action="generate">Générer</button>
           <button type="button" class="secondary small" data-action="staffing-advisor">Diagnostic effectif</button>
+          <button type="button" class="secondary small" data-action="revenue">Chiffre d’affaires</button>
+          <button type="button" class="secondary small" data-action="events">Événements</button>
+          <button type="button" class="secondary small" data-action="dashboard12">Tableau de bord 12 mois</button>
+          <button type="button" class="secondary small" data-action="tips">Pourboires</button>
           <button type="button" class="secondary small" data-action="transfer">Transférer / exporter</button>
           <button type="button" class="secondary small" data-action="print">PDF</button>
         </div></details>
@@ -1360,7 +1410,10 @@ function planning() {
                 <strong>
                   <span>${fmt(d)} ${
                 isClosed ? '<span class="pill muted">Fermé</span>' : ''
-              }</span>
+              }${holidayName(d) ? ` <span class="pill holiday" title="${esc(holidayName(d))}">Férié</span>` : ''}${(state.events || [])
+                .filter(ev => ev.date === d)
+                .map(ev => ` <span class="pill event" title="${esc(ev.label)}${ev.count ? ` · +${ev.count} ${esc(ev.role)} ${esc(ev.start)}–${esc(ev.end)}` : ''}">${esc(ev.label)}</span>`)
+                .join('')}</span>
                   <button type="button" class="day-head-btn" data-copy-this-day="${d}" title="Dupliquer toute la journée du ${fmt(
                 d
               )} vers d’autres jours" aria-label="Dupliquer la journée du ${fmt(d)}">⧉</button>
@@ -1372,7 +1425,7 @@ function planning() {
               CUMUL ${monthShortLabel(currentMonth)}
               ${
                 spansTwoMonths
-                  ? `<div style="margin-top:4px;display:flex;gap:3px">
+                  ? `<div class="st-d3e0fe">
                       <button type="button" class="mini-action" data-month-pick="${startMonth}">${monthShortLabel(
                       startMonth
                     )}</button>
@@ -1451,7 +1504,11 @@ function planning() {
                   return `<td class="${cellCls}" data-drop-cell="${e.id}|${d}">
                     ${
                       availInfo.reason === 'absence'
-                        ? '<span class="pill warning" style="margin-bottom:4px">Absence</span>'
+                        ? `<span class="pill warning st-a58b07">${esc(
+                            absenceTypeLabel(
+                              state.absences.find(a => a.employeeId === e.id && a.start <= d && a.end >= d)?.type
+                            )
+                          )}</span>`
                         : ''
                     }
                     ${ss
@@ -1475,8 +1532,8 @@ function planning() {
                           s.id
                         }" data-edit-shift="${s.id}" title="${esc(tooltip)}">
                           <span class="shift-top">
-                            <strong>${esc(s.start)}–${esc(s.end)}</strong>
-                            <span style="display:inline-flex;align-items:center;gap:3px">
+                            <strong>${esc(s.start)}–<wbr>${esc(s.end)}</strong>
+                            <span class="st-ff0d4c">
                               ${
                                 shiftErrs.length
                                   ? '<span class="shift-flag warn">!</span>'
@@ -1547,6 +1604,8 @@ function planning() {
             <td>${hours(teamWeekTotalMin)}</td>
             <td class="month-col">${hours(teamMonthTotalMin)}</td>
           </tr>
+          ${hasLaborCost(visibleEmployees) ? renderCostRow(visibleEmployees, week, currentMonth) : ''}
+          ${hasLaborCost(state.employees) ? renderRatioRow(week, currentMonth) : ''}
         </tfoot>
       </table>
     </div>`
@@ -1696,6 +1755,7 @@ function settings() {
       </div>
     </div>
     <div class="settings-grid">
+      ${renderPayrollPanel()}
       <section class="panel">
         <div class="panel-title">
           <div><div class="eyebrow">PARAMÈTRES GÉNÉRAUX & HCR</div><h2>Votre établissement</h2></div>
@@ -1732,7 +1792,7 @@ function settings() {
             sl =>
               `<div class="setting-line"><span><strong>${esc(sl.label)}</strong> · ${esc(
                 sl.start
-              )} – ${esc(sl.end)}</span><small style="margin:0">${
+              )} – ${esc(sl.end)}</span><small class="st-1386d5">${
                 sl.pause ? `Pause ${sl.pause} min` : 'Sans pause'
               }</small></div>`
           )
@@ -1848,7 +1908,7 @@ function settings() {
             <div class="setting-line">
               <span><strong>${name(eById(x.employeeId))}</strong><small>${fmt(x.start)} – ${fmt(
                     x.end
-                  )} · ${esc(x.reason)}</small></span>
+                  )} · ${esc(absenceTypeLabel(x.type))}${x.reason ? ` · ${esc(x.reason)}` : ''}</small></span>
               <div class="setting-actions">
                 <button type="button" class="icon" data-edit-absence="${
                   x.id
@@ -1886,10 +1946,11 @@ function settings() {
       ? 'Vos données sont chiffrées en AES-256-GCM sur cet ordinateur, avec rotation automatique locale. Les exports PDF et CSV ne sont pas chiffrés.'
       : 'Les données sont stockées localement sur cet ordinateur.'
   }</p>
-        <div class="actions" style="margin-top:12px">
+        <div class="actions st-002535">
           <button type="button" class="secondary small" data-action="transfer">⇄ Transférer vers une autre instance</button>
           <button type="button" class="secondary small" data-action="backup">Sauvegarde locale (.resto)</button>
           <button type="button" class="secondary small" data-action="password">Modifier le mot de passe</button>
+          ${STATIC_MODE ? '<button type="button" class="secondary small" data-action="recovery-key">Clé de secours</button>' : ''}
         </div>
         <label class="file-label">Importer une sauvegarde (.resto ou .json)<input id="restore" type="file" accept=".resto,.json,application/json"></label>
       </section>
@@ -1986,6 +2047,8 @@ function renderUpdatePanel() {
       ? '<span class="pill success">À jour</span>'
       : info.status === 'error'
       ? '<span class="pill muted">Non vérifié</span>'
+      : info.status === 'invalid' && info.reason === 'signature'
+      ? '<span class="pill warning" title="La version publiée n’est pas signée par l’éditeur : elle n’est pas installée.">Version non signée ignorée</span>'
       : '';
   return `
       <section class="panel">
@@ -1999,17 +2062,27 @@ function renderUpdatePanel() {
             ? 'À chaque ouverture, l’application vérifie si une nouvelle version est publiée et propose de l’installer ; vos données restent chiffrées dans ce navigateur et ne sont jamais transmises.'
             : 'Une fois par semaine, l’application consulte la liste publique des versions RestoPlanning sur GitHub et propose l’installation ; aucune donnée n’est transmise.'
         }</p>
-        <div class="actions" style="margin-top:12px">
+        <div class="actions st-002535">
           <button type="button" class="secondary small" data-action="update-check">Rechercher maintenant</button>
           ${info.status === 'available' && !updateBusy ? '<button type="button" class="primary small" data-action="update-install">Mettre à jour</button>' : ''}
         </div>
       </section>`;
 }
 
+// Positions calculées (frise) : appliquées par le DOM, autorisé par la CSP, au lieu d'attributs style.
+function applyPositions(root) {
+  root?.querySelectorAll?.('[data-pos-left]').forEach(el => {
+    el.style.left = `${Number(el.dataset.posLeft)}%`;
+    el.style.width = `${Number(el.dataset.posWidth)}%`;
+  });
+}
+
 function render() {
   if (!state) return;
+  if (!idleTimer) armAutoLock();
   startUpdateCheck();
   app.innerHTML = layout({ dashboard, planning, employees, settings, legal }[view]());
+  applyPositions(app);
   if (view === 'planning' && typeof globalThis.requestAnimationFrame === 'function') {
     globalThis.requestAnimationFrame(fitPlanningGrid);
   }
@@ -2125,9 +2198,35 @@ function employeeForm(e = {}) {
           'number',
           'required min="0.25" max="168" step="0.25"'
         )}
+        ${input(
+          'Congés payés : solde au (date de départ du compteur)',
+          'cpStartDate',
+          e.cpStartDate ?? '',
+          'date',
+          ''
+        )}
+        ${input(
+          'Congés payés : solde à cette date (jours)',
+          'cpStartBalance',
+          e.cpStartBalance ?? '',
+          'number',
+          'min="0" max="100" step="0.5"'
+        )}
+        ${input('Fin de période d’essai', 'trialEndDate', e.trialEndDate ?? '', 'date', '')}
+        ${input('Fin de contrat (CDD, saisonnier)', 'contractEndDate', e.contractEndDate ?? '', 'date', '')}
+        ${input('Prochaine visite médicale', 'medicalVisitDate', e.medicalVisitDate ?? '', 'date', '')}
+        ${input('Formation à suivre (intitulé)', 'trainingLabel', e.trainingLabel ?? '', 'text', 'maxlength="80" placeholder="HACCP, permis d’exploitation…"')}
+        ${input('Formation : date limite', 'trainingDate', e.trainingDate ?? '', 'date', '')}
+        ${input(
+          'Taux horaire brut (€, facultatif — pour le coût estimé)',
+          'hourlyRate',
+          e.hourlyRate ?? '',
+          'number',
+          'min="0" max="1000" step="0.01" inputmode="decimal"'
+        )}
       </div>
       <p class="footnote">Pour un apprenti dont l’âge n’est pas renseigné, des limites prudentes sont utilisées. La formation et les règles particulières aux moins de 16 ans doivent être vérifiées séparément.</p>
-      <label style="margin-top:12px">Postes maîtrisés</label>
+      <label class="st-002535">Postes maîtrisés</label>
       <div class="checks">${state.roles
         .map(
           r =>
@@ -2138,7 +2237,7 @@ function employeeForm(e = {}) {
         .join('')}</div>
 
       <label>Plages horaires travaillées individuelles (facultatif)</label>
-      <p class="footnote" style="margin-top:2px;margin-bottom:6px">Définissez les horaires types propres à ce salarié (pause libre de ${
+      <p class="footnote st-87f012">Définissez les horaires types propres à ce salarié (pause libre de ${
         state.settings.lunchBreakMinutes ?? 30
       } min le midi par défaut). Si vide, les plages globales du restaurant sont utilisées.</p>
       <div class="availability-toolbar">
@@ -2343,6 +2442,14 @@ function employeeForm(e = {}) {
       contractHours: Number(f.get('contractHours')),
       maxDaily: Number(f.get('maxDaily')),
       maxWeekly: Number(f.get('maxWeekly')),
+      hourlyRate: f.get('hourlyRate') === '' || f.get('hourlyRate') === null ? null : Number(f.get('hourlyRate')),
+      cpStartDate: f.get('cpStartDate') || null,
+      trialEndDate: f.get('trialEndDate') || null,
+      contractEndDate: f.get('contractEndDate') || null,
+      medicalVisitDate: f.get('medicalVisitDate') || null,
+      trainingLabel: String(f.get('trainingLabel') || '').trim(),
+      trainingDate: f.get('trainingDate') || null,
+      cpStartBalance: f.get('cpStartBalance') === '' || f.get('cpStartBalance') === null ? null : Number(f.get('cpStartBalance')),
       active: f.has('active'),
       roles: f.getAll('roles'),
       workSlots,
@@ -2350,6 +2457,9 @@ function employeeForm(e = {}) {
     };
     if (!v.name || !v.roles.length) {
       return toast('Indiquez un nom et au moins un poste maîtrisé.', 'error');
+    }
+    if (v.hourlyRate !== null && (!Number.isFinite(v.hourlyRate) || v.hourlyRate < 0)) {
+      return toast('Le taux horaire doit être un montant positif.', 'error');
     }
     state.employees = e.id
       ? state.employees.map(x => (x.id === e.id ? v : x))
@@ -2388,7 +2498,7 @@ function shiftForm(s = {}, afterSave = null) {
   open(
     isEdit ? 'Modifier le service' : 'Ajouter un service',
     `<form id="shift-form">
-      <div class="segmented" style="margin-bottom:14px">
+      <div class="segmented st-617963">
         <button type="button" class="active" data-shift-tab="plan">1. Planification</button>
         <button type="button" data-shift-tab="actual">2. Heures réalisées ${
           s.actualStart ? '✓' : ''
@@ -2422,22 +2532,22 @@ function shiftForm(s = {}, afterSave = null) {
           ${input('Début prévu', 'start', initStart, 'time', 'required')}
           ${input('Fin prévue', 'end', initEnd, 'time', 'required')}
         </div>
-        <p class="footnote" style="margin-top:6px">Pause sans heure fixe : ${
+        <p class="footnote st-9e3c4c">Pause sans heure fixe : ${
           state.settings.lunchBreakMinutes ?? 30
         } min appliquées automatiquement sur le service du midi, ${
       state.settings.dinnerBreakMinutes ?? 0
     } min le soir.</p>
         <details class="advanced-pause" ${s.pauseStart ? 'open' : ''}>
           <summary>Option avancée : fixer une heure précise de pause (facultatif)</summary>
-          <div style="max-width:260px;margin-top:8px">
+          <div class="st-128ab1">
             ${input('Début fixe de la pause', 'pauseStart', s.pauseStart || '', 'time')}
           </div>
         </details>
         ${
           !isEdit
-            ? `<div style="margin-top:12px">
+            ? `<div class="st-002535">
                 <label>Dupliquer aussi ce service sur d’autres jours de la semaine</label>
-                <div class="checks" style="margin:6px 0 0">
+                <div class="checks st-0f9ed7">
                   ${Array.from({ length: 7 }, (_, idx) => {
                     const d = addDays(week, idx);
                     return `<label><input type="checkbox" name="extraDates" value="${d}" ${
@@ -2452,7 +2562,7 @@ function shiftForm(s = {}, afterSave = null) {
         <input type="hidden" name="eveningStart" value="18:30">
         <input type="hidden" name="eveningEnd" value="23:00">
         <input type="hidden" name="eveningPause" value="0">
-        <div id="coupure-banner" class="notice" style="display:none;margin-top:12px;margin-bottom:0">
+        <div id="coupure-banner" class="notice st-52fb24">
           <span id="coupure-banner-text">Mode Journée complète activé : Midi + Soir seront créés ensemble.</span>
           <button type="button" id="cancel-coupure">×</button>
         </div>
@@ -2482,7 +2592,7 @@ function shiftForm(s = {}, afterSave = null) {
             'maxlength="200"'
           )}
         </div>
-        <label class="checkline" style="margin-top:14px"><input type="checkbox" name="actualVerified" ${
+        <label class="checkline st-553a64"><input type="checkbox" name="actualVerified" ${
           s.actualVerified ? 'checked' : ''
         }> Heures réalisées contrôlées et validées</label>
       </div>
@@ -2803,8 +2913,8 @@ function workSlotsForm() {
   open(
     'Plages horaires travaillées & Pauses (global)',
     `<form id="work-slots-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:14px">Définissez les plages de travail habituelles de votre établissement et la règle de pause par service. Les pauses sont à horaire libre (non fixe) : par défaut <strong>30 min le midi uniquement</strong>.</p>
-      <div class="form-grid" style="margin-bottom:16px">
+      <p class="footnote st-3c9b16">Définissez les plages de travail habituelles de votre établissement et la règle de pause par service. Les pauses sont à horaire libre (non fixe) : par défaut <strong>30 min le midi uniquement</strong>.</p>
+      <div class="form-grid st-8e8697">
         ${input(
           'Pause par défaut — Service du Midi (min)',
           'lunchBreakMinutes',
@@ -2908,14 +3018,14 @@ function applyEmployeeWorkSlotsModal(emp) {
   open(
     `Appliquer les plages types de ${esc(emp.name)}`,
     `<form id="apply-slots-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:12px">Source : <strong>${
+      <p class="footnote st-d8f2f7">Source : <strong>${
         isCustom
           ? 'Plages individuelles du salarié'
           : 'Plages globales de l’établissement'
       }</strong>. Cochez les plages et les jours de la semaine à remplir.</p>
 
       <label>Plages à planifier</label>
-      <div class="checks" style="margin:6px 0 14px">
+      <div class="checks st-d0fa8b">
         ${slots
           .map(
             (sl, idx) =>
@@ -2936,7 +3046,7 @@ function applyEmployeeWorkSlotsModal(emp) {
           .join('')
       )}
 
-      <label style="margin-top:12px">Jours de la semaine (${fmt(week)} – ${fmt(
+      <label class="st-002535">Jours de la semaine (${fmt(week)} – ${fmt(
       addDays(week, 6)
     )})</label>
       <div class="availability-toolbar">
@@ -2945,7 +3055,7 @@ function applyEmployeeWorkSlotsModal(emp) {
         <button type="button" class="chip" data-pick-days="tue-sat">Mar–Sam</button>
         <button type="button" class="chip" data-pick-days="all">Tous</button>
       </div>
-      <div class="checks" style="margin:6px 0 14px">
+      <div class="checks st-d0fa8b">
         ${Array.from({ length: 7 }, (_, i) => {
           const d = addDays(week, i);
           const avail = isDayAvailable(emp, d, state.absences, state.settings).available;
@@ -3053,10 +3163,10 @@ function duplicateEmployeeDayModal(empId, sourceDate) {
   open(
     `Dupliquer les horaires de ${esc(emp.name)}`,
     `<form id="dup-emp-day-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:10px">Journée modèle : <strong>${
+      <p class="footnote st-48005b">Journée modèle : <strong>${
         days[day(sourceDate)]
       } ${fmt(sourceDate)}</strong></p>
-      <div class="shift-summary-box" style="margin-top:0;margin-bottom:14px">
+      <div class="shift-summary-box st-3c9b16">
         ${sourceShifts
           .map(
             s =>
@@ -3074,7 +3184,7 @@ function duplicateEmployeeDayModal(empId, sourceDate) {
         <button type="button" class="chip" data-dup-pick="tue-sat">Mar–Sam</button>
         <button type="button" class="chip" data-dup-pick="all">Tous les autres jours</button>
       </div>
-      <div class="checks" style="margin:6px 0 14px">
+      <div class="checks st-d0fa8b">
         ${Array.from({ length: 7 }, (_, i) => {
           const d = addDays(week, i);
           if (d === sourceDate) return '';
@@ -3168,14 +3278,14 @@ function copyDayModal(defaultSource = week) {
         ${input('Autre date cible libre (facultatif)', 'extraDate', '', 'date')}
       </div>
 
-      <label style="margin-top:14px">Jours de destination dans la semaine affichée</label>
+      <label class="st-553a64">Jours de destination dans la semaine affichée</label>
       <div class="availability-toolbar">
         <button type="button" class="chip" data-daycopy-pick="mon-fri">Lun–Ven</button>
         <button type="button" class="chip" data-daycopy-pick="tue-sat">Mar–Sam</button>
         <button type="button" class="chip" data-daycopy-pick="all">Toute la semaine</button>
         <button type="button" class="chip" data-daycopy-pick="none">Tout décocher</button>
       </div>
-      <div class="checks" id="copy-day-targets" style="margin:6px 0 14px"></div>
+      <div class="checks st-d0fa8b" id="copy-day-targets"></div>
 
       <label class="checkline"><input type="checkbox" name="replaceExisting" checked> Remplacer les services déjà présents sur les jours cibles</label>
 
@@ -3258,14 +3368,14 @@ function instanceTransferModal() {
   const curMonth = activeMonthStr();
   open(
     'Transférer / Exporter vers une autre instance',
-    `<div class="segmented" style="margin-bottom:16px">
+    `<div class="segmented st-8e8697">
       <button type="button" class="active" data-transfer-tab="export">1. Exporter depuis cet appareil</button>
       <button type="button" data-transfer-tab="import">2. Importer d’une autre instance</button>
     </div>
 
     <div class="tab-panel" data-tpanel="export">
       <form id="transfer-export-form">
-        <p class="footnote" style="margin-top:0;margin-bottom:12px">Génère un fichier portable. Sans code, les données personnelles sont lisibles par toute personne ayant accès au fichier. Les exports CSV et PDF sont également lisibles.</p>
+        <p class="footnote st-d8f2f7">Génère un fichier portable. Sans code, les données personnelles sont lisibles par toute personne ayant accès au fichier. Les exports CSV et PDF sont également lisibles.</p>
         <div class="form-grid">
           ${select(
             'Données à exporter',
@@ -3283,7 +3393,8 @@ function instanceTransferModal() {
             'placeholder="Vide = import direct sans code" autocomplete="new-password"'
           )}
         </div>
-        <div class="preset-bar" style="margin-top:14px;margin-bottom:0">
+        <p class="footnote">Sans code, le fichier est lisible par tous : les taux horaires et le chiffre d’affaires n’y sont pas inclus.</p>
+        <div class="preset-bar st-398720">
           <span>Autres formats rapides :</span>
           <button type="button" class="chip" id="quick-export-csv">Exporter CSV (Excel)</button>
           <button type="button" class="chip" id="quick-export-pdf">Exporter PDF</button>
@@ -3297,7 +3408,7 @@ function instanceTransferModal() {
 
     <div class="tab-panel" data-tpanel="import" hidden>
       <form id="transfer-import-form">
-        <p class="footnote" style="margin-top:0;margin-bottom:12px">Importez un fichier issu d’une autre instance RestoPlanning (<code>.resto-transfer.json</code> ou <code>.json</code>).</p>
+        <p class="footnote st-d8f2f7">Importez un fichier issu d’une autre instance RestoPlanning (<code>.resto-transfer.json</code> ou <code>.json</code>).</p>
         <div class="form-grid">
           ${select(
             'Mode d’importation',
@@ -3316,7 +3427,7 @@ function instanceTransferModal() {
             'placeholder="Laisser vide si non protégé" autocomplete="off"'
           )}
         </div>
-        <label style="margin-top:12px">Fichier à importer
+        <label class="st-002535">Fichier à importer
           <input type="file" name="file" accept=".json,.resto,application/json" required>
         </label>
         <div class="form-actions">
@@ -3358,8 +3469,11 @@ function instanceTransferModal() {
       } else if (scope === 'month') {
         [from, to] = monthBounds(curMonth);
       }
-      const subset = buildInstanceExportState(state, { scope, from, to });
-      const envelope = await packTransferPayload(subset, f.get('transferPassword'));
+      const code = f.get('transferPassword');
+      const built = buildInstanceExportState(state, { scope, from, to });
+      // Sans code, le fichier est lisible par tous : ni taux horaires ni chiffre d'affaires.
+      const subset = code ? built : stripFinancialData(built);
+      const envelope = await packTransferPayload(subset, code);
       const stamp = new Date().toISOString().slice(0, 10);
       download(
         `restoplanning-transfert-${scope}-${stamp}.resto-transfer.json`,
@@ -3415,7 +3529,7 @@ function duplicateToNextWeekModal() {
   open(
     'Dupliquer vers la semaine suivante',
     `<form id="dup-next-week-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:14px">Copie les <strong>${
+      <p class="footnote st-3c9b16">Copie les <strong>${
         source.length
       } service(s)</strong> de la semaine du <strong>${fmt(week)} – ${fmt(
       addDays(week, 6)
@@ -3423,7 +3537,7 @@ function duplicateToNextWeekModal() {
       addDays(nextWeek, 6)
     )}</strong> (sans les heures réalisées).</p>
 
-      <label class="checkline" style="margin-bottom:10px">
+      <label class="checkline st-a7409f">
         <input type="checkbox" name="replaceNext" ${nextExistingCount ? 'checked' : ''}>
         Remplacer les services déjà présents sur la semaine suivante (${nextExistingCount} existant${
       nextExistingCount > 1 ? 's' : ''
@@ -3486,7 +3600,7 @@ function rolesForm() {
   open(
     'Gérer et colorer les postes',
     `<form id="roles-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:12px">Modifiez le nom d’un poste pour le renommer partout automatiquement, ou choisissez sa couleur d’affichage.</p>
+      <p class="footnote st-d8f2f7">Modifiez le nom d’un poste pour le renommer partout automatiquement, ou choisissez sa couleur d’affichage.</p>
       <div id="roles-rows" class="roles-editor">
         ${state.roles
           .map((r, idx) =>
@@ -3609,12 +3723,63 @@ function simpleForm(kind, existing = null) {
         state.settings.minOpeningStaff ?? 1,
         'number',
         'min="1" max="50" step="1" required'
+      ) +
+      input(
+        'Verrouillage automatique après inactivité (minutes, 0 = jamais)',
+        'autoLock',
+        state.settings.autoLockMinutes ?? 10,
+        'number',
+        'min="0" max="240" step="1" required'
+      ) +
+      input(
+        'Charges patronales estimées (% du brut, pour le coût salarial)',
+        'charges',
+        state.settings.employerChargesPercent ?? 0,
+        'number',
+        'min="0" max="100" step="0.1" required'
       );
     submit = f => {
       state.settings.name = f.get('name').trim();
       state.settings.minRestHours = Number(f.get('rest'));
       state.settings.maxAmplitudeHours = Number(f.get('amp'));
       state.settings.minOpeningStaff = Math.max(1, Number(f.get('minOpenStaff') || 1));
+      state.settings.autoLockMinutes = Math.min(240, Math.max(0, Math.round(Number(f.get('autoLock') ?? 10))));
+      state.settings.employerChargesPercent = Math.min(100, Math.max(0, Number(f.get('charges') || 0)));
+    };
+  } else if (kind === 'payroll') {
+    const p = payrollSettings(state.settings);
+    title = 'Paramètres de paie (indicatifs)';
+    fields =
+      input('Durée légale hebdomadaire (h)', 'legal', p.legalWeeklyHours, 'number', 'min="1" max="48" step="0.5" required') +
+      input('Fin de la 1re tranche d’heures sup. (h)', 't1', p.overtimeThresholds[0], 'number', 'min="1" max="60" step="0.5" required') +
+      input('Fin de la 2e tranche (h)', 't2', p.overtimeThresholds[1], 'number', 'min="1" max="60" step="0.5" required') +
+      input('Majoration 1re tranche (%)', 'r1', p.overtimeRates[0], 'number', 'min="0" max="200" step="1" required') +
+      input('Majoration 2e tranche (%)', 'r2', p.overtimeRates[1], 'number', 'min="0" max="200" step="1" required') +
+      input('Majoration au-delà (%)', 'r3', p.overtimeRates[2], 'number', 'min="0" max="200" step="1" required') +
+      input('Heures complémentaires ≤ 10 % du contrat (%)', 'c1', p.complementaryRates[0], 'number', 'min="0" max="200" step="1" required') +
+      input('Heures complémentaires au-delà (%)', 'c2', p.complementaryRates[1], 'number', 'min="0" max="200" step="1" required') +
+      input('Début de la plage de nuit', 'nightStart', p.nightStart, 'time', 'required') +
+      input('Fin de la plage de nuit', 'nightEnd', p.nightEnd, 'time', 'required') +
+      select(
+        'Décompte des congés payés',
+        'cpMode',
+        opt('ouvrables', 'Jours ouvrables (lundi → samedi, 2,5 par mois)', p.cpMode === 'ouvrables') +
+          opt('ouvres', 'Jours ouvrés (lundi → vendredi, 2,08 par mois)', p.cpMode === 'ouvres')
+      );
+    submit = f => {
+      const n = k => Number(f.get(k));
+      if (!(n('t1') >= n('legal') && n('t2') >= n('t1'))) {
+        throw new Error('Les tranches doivent être croissantes à partir de la durée légale.');
+      }
+      state.settings.payroll = {
+        legalWeeklyHours: n('legal'),
+        overtimeThresholds: [n('t1'), n('t2')],
+        overtimeRates: [n('r1'), n('r2'), n('r3')],
+        complementaryRates: [n('c1'), n('c2')],
+        nightStart: f.get('nightStart'),
+        nightEnd: f.get('nightEnd'),
+        cpMode: f.get('cpMode') === 'ouvres' ? 'ouvres' : 'ouvrables',
+      };
     };
   } else if (kind === 'closure') {
     title = existing ? 'Modifier la fermeture' : 'Fermeture exceptionnelle';
@@ -3649,14 +3814,21 @@ function simpleForm(kind, existing = null) {
         'employeeId',
         state.employees.map(e => opt(e.id, e.name, e.id === existing?.employeeId)).join('')
       ) +
+      select(
+        'Type d’absence',
+        'type',
+        Object.entries(ABSENCE_TYPES)
+          .map(([k, lbl]) => opt(k, lbl, k === (existing?.type || 'cp')))
+          .join('')
+      ) +
       input('Du', 'start', existing?.start || week, 'date', 'required') +
-      input('Au', 'end', existing?.end || week, 'date', 'required') +
+      input('Au (inclus)', 'end', existing?.end || week, 'date', 'required') +
       input(
-        'Motif (sans donnée médicale)',
+        'Précision facultative (jamais de donnée médicale)',
         'reason',
-        existing?.reason || 'Congés / Indisponibilité',
+        existing?.reason && existing.reason !== 'Congés / Indisponibilité' ? existing.reason : '',
         'text',
-        'required maxlength="120"'
+        'maxlength="120"'
       );
     submit = f => {
       if (!f.get('employeeId') || f.get('end') < f.get('start')) {
@@ -3667,6 +3839,7 @@ function simpleForm(kind, existing = null) {
         employeeId: f.get('employeeId'),
         start: f.get('start'),
         end: f.get('end'),
+        type: ABSENCE_TYPES[f.get('type')] ? f.get('type') : 'indispo',
         reason: f.get('reason').trim(),
       };
       state.absences = existing
@@ -3757,11 +3930,57 @@ function simpleForm(kind, existing = null) {
   };
 }
 
+async function recoveryKeyForm() {
+  let hasRecovery = false;
+  try {
+    hasRecovery = Boolean((await api('status')).hasRecovery);
+  } catch {
+    hasRecovery = false;
+  }
+  open(
+    'Clé de secours',
+    `<form id="recovery-key-form">
+      <p class="footnote">La clé de secours permet de choisir un nouveau mot de passe si vous l’oubliez. Elle s’affiche <strong>une seule fois</strong> : notez-la sur papier ou dans un gestionnaire de mots de passe, jamais sur cet ordinateur.</p>
+      ${hasRecovery ? '<p class="footnote"><strong>Une clé existe déjà.</strong> En créer une nouvelle rend l’ancienne inutilisable.</p>' : '<p class="footnote">Après sa création, les versions de RestoPlanning antérieures à celle-ci ne pourront plus ouvrir ce coffre.</p>'}
+      <div class="form-grid">
+        ${input('Mot de passe actuel', 'password', '', 'password', 'required minlength="10" maxlength="256" autocomplete="current-password"')}
+      </div>
+      <div class="form-actions">
+        <button type="button" class="secondary" data-close>Annuler</button>
+        <button class="primary">${hasRecovery ? 'Remplacer la clé de secours' : 'Créer la clé de secours'}</button>
+      </div>
+    </form>`
+  );
+  $('#recovery-key-form').onsubmit = async ev => {
+    ev.preventDefault();
+    try {
+      const { code } = await api('recovery-key', 'POST', { password: new FormData(ev.target).get('password') });
+      modal.innerHTML = `<div class="modal-head"><div><span class="eyebrow">RESTOPLANNING</span><h2>Votre clé de secours</h2></div></div>
+        <p class="footnote">Notez-la maintenant : elle ne sera plus jamais affichée.</p>
+        <p class="recovery-code" aria-label="Clé de secours">${esc(code)}</p>
+        <div class="form-actions">
+          <button type="button" class="secondary" id="copy-recovery">Copier</button>
+          <button type="button" class="primary" data-close>J’ai noté ma clé</button>
+        </div>`;
+      $('#copy-recovery', modal).onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(code);
+          toast('Clé copiée : collez-la dans votre gestionnaire de mots de passe, puis videz le presse-papiers.');
+        } catch {
+          toast('Copie impossible : recopiez la clé à la main.', 'warn');
+        }
+      };
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
 function passwordForm() {
   open(
     'Changer le mot de passe',
     `<form id="password-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:14px">Vos données locales seront immédiatement re-chiffrées avec le nouveau mot de passe (10 caractères minimum). Conservez-le précieusement.</p>
+      <p class="footnote st-3c9b16">Vos données locales seront immédiatement re-chiffrées avec le nouveau mot de passe (10 caractères minimum). Conservez-le précieusement.</p>
       <div class="form-grid">
         ${input(
           'Mot de passe actuel',
@@ -3820,7 +4039,7 @@ function validateActualsModal() {
   open(
     'Pointer les heures réalisées en lot',
     `<form id="batch-actuals-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:14px">Copie automatiquement les horaires prévus vers les horaires réalisés pour les services sans écart. Vous pourrez ensuite ajuster individuellement les retards ou heures supplémentaires.</p>
+      <p class="footnote st-3c9b16">Copie automatiquement les horaires prévus vers les horaires réalisés pour les services sans écart. Vous pourrez ensuite ajuster individuellement les retards ou heures supplémentaires.</p>
       <div class="form-grid">
         ${select(
           'Périmètre à valider',
@@ -3950,7 +4169,7 @@ function encodeCsv(rows) {
   );
 }
 
-function csvWeek() {
+function csvWeek(withCosts = false) {
   const rows = [
     [
       'Employé',
@@ -3967,6 +4186,7 @@ function csvWeek() {
       'Heures réalisées',
       'Repas HCR',
       'Commentaire',
+      ...(withCosts ? ['Coût prévu estimé (€)'] : []),
     ],
   ];
   for (const s of weekShifts().sort((a, b) => a.date.localeCompare(b.date))) {
@@ -3992,6 +4212,13 @@ function csvWeek() {
           : s
       ),
       s.actualReason || '',
+      ...(withCosts
+        ? [
+            emp && Number(emp.hourlyRate) > 0
+              ? laborCost(duration(s.start, s.end, s.pause), emp, state.settings).toFixed(2)
+              : '',
+          ]
+        : []),
     ]);
   }
   download(`heures-semaine-${week}.csv`, encodeCsv(rows), 'text/csv;charset=utf-8');
@@ -4041,7 +4268,7 @@ function employeeView(e) {
       <p>${esc(e.roles.join(' · '))} · ${esc(CONTRACT_TYPES[e.contractType || 'fulltime'])}${
       e.contractType === 'extra' ? '' : ` (${e.contractHours} h / sem.)`
     }</p>
-      <div style="margin:12px 0">${weekbar()}</div>
+      <div class="st-6a11a0">${weekbar()}</div>
       ${
         ss.length
           ? ss
@@ -4066,6 +4293,9 @@ function employeeView(e) {
       </div>
       <div class="form-actions">
         <button type="button" class="secondary" data-action="print-individual">Exporter PDF individuel</button>
+        <button type="button" class="secondary" data-action="ics-individual" title="8 semaines à partir de la semaine affichée, à importer dans le calendrier du téléphone">Calendrier (.ics)</button>
+        <button type="button" class="secondary" data-action="gdpr-export" title="Droit d’accès : toutes les données enregistrées sur ce salarié">Données personnelles</button>
+        <button type="button" class="secondary danger" data-action="gdpr-delete">Supprimer définitivement</button>
         <button type="button" class="primary" data-close>Fermer</button>
       </div>
     </div>`
@@ -4082,7 +4312,7 @@ function staffingAdvisorModal() {
       !diag.configured
         ? '<p class="footnote">Configurez d’abord vos horaires d’ouverture ou vos besoins par service dans l’onglet Restaurant.</p>'
         : `
-      <div class="advisor-cards" style="margin-top:4px">
+      <div class="advisor-cards st-a18ac8">
         <div class="advisor-card">
           <span>VOLUME À COUVRIR</span>
           <strong>${hours(diag.totalNeededMinutes)}</strong>
@@ -4122,13 +4352,13 @@ function staffingAdvisorModal() {
         </div>
       </div>
 
-      <h3 style="font-size:14px;margin:18px 0 6px">Manques dans le planning actuel</h3>
+      <h3 class="st-6f151e">Manques dans le planning actuel</h3>
       <p class="footnote">Besoins par poste configurés uniquement ; une pause sans horaire précis ne peut pas être déduite de la couverture.</p>
       ${plannedGaps.length
         ? `<ul class="advisor-list">${plannedGaps.map(g => `<li>${esc(days[day(g.date)])} ${esc(fmt(g.date))} · ${esc(g.role)} · ${clock(g.start)}–${clock(g.end)} : ${g.missing} personne(s) manquante(s)</li>`).join('')}</ul>`
         : `<p>${state.requirements.length ? 'Aucun manque détecté sur les besoins saisis.' : 'Aucun besoin par poste configuré.'}</p>`}
 
-      <h3 style="font-size:14px;margin:16px 0 6px">Synthèse par poste / ouverture</h3>
+      <h3 class="st-6bfd51">Synthèse par poste / ouverture</h3>
       <table class="report-table">
         <thead>
           <tr>
@@ -4167,7 +4397,7 @@ function staffingAdvisorModal() {
 
       ${
         diag.overtimeBreakdown.length
-          ? `<h3 style="font-size:14px;margin:18px 0 6px">Réserve théorique par salarié</h3>
+          ? `<h3 class="st-6f151e">Réserve théorique par salarié</h3>
             <table class="report-table">
               <thead>
                 <tr>
@@ -4206,19 +4436,23 @@ function staffingAdvisorModal() {
 }
 
 function monthlyModal() {
-  const defaultMonth = week.slice(0, 7);
+  const defaultMonth = activeMonthStr();
   open(
     'Bilan mensuel & Export comptable',
     `<form id="monthly-form">
       <div class="form-grid">
         ${input('Mois analysé', 'month', defaultMonth, 'month', 'required')}
       </div>
-      <div class="form-actions" style="margin-top:12px">
+      <div class="form-actions st-002535">
+        <label class="inline-check"><input type="checkbox" name="withCosts"> Inclure taux horaires, coûts et CA</label>
         <button type="button" class="secondary" id="export-monthly-csv">Exporter CSV paie du mois</button>
+        <button type="button" class="secondary" id="export-payroll-csv">Export paie détaillé (CSV)</button>
         <button class="primary">Actualiser</button>
       </div>
     </form>
-    <div id="monthly-results"></div>`
+    <div id="monthly-results"></div>
+    <div id="payroll-results"></div>
+    <div id="month-closing"></div>`
   );
 
   const computeMonthStats = month => {
@@ -4265,6 +4499,7 @@ function monthlyModal() {
         );
         const monthlyContractMin =
           e.contractType === 'extra' ? 0 : Math.round(((Number(e.contractHours) * 52) / 12) * 60);
+        const effective = monthHoursSummary(state.shifts, e.id, month).effectiveMinutes;
         return {
           e,
           shiftsCount: touching.length,
@@ -4272,13 +4507,85 @@ function monthlyModal() {
           actual,
           meals,
           monthlyContractMin,
+          plannedCost: laborCost(planned, e, state.settings),
+          effectiveCost: laborCost(effective, e, state.settings),
         };
       }),
     };
   };
 
+  const payrollRows = month =>
+    state.employees
+      .filter(e => e.active || state.shifts.some(x => x.employeeId === e.id && x.date.startsWith(month)))
+      .map(e => ({ e, p: payrollBreakdown(state, e, month) }));
+
+  const renderPayroll = month => {
+    const cfg = payrollSettings(state.settings);
+    const rows = payrollRows(month);
+    const abs = r =>
+      Object.entries(r.p.absenceDays)
+        .map(([t, n]) => `${esc(absenceTypeLabel(t))} : ${n} j`)
+        .join('<br>') || '—';
+    const tier = (r, i) => (r.p.extraKind === 'none' ? '—' : hours(r.p.extraTiers[i]));
+    $('#payroll-results', modal).innerHTML = rows.length
+      ? `<h3 class="st-6f151e">Détail paie (indicatif)</h3>
+      <table class="report-table">
+        <thead><tr><th>Salarié</th><th>Nuit</th><th>Dimanche</th><th>Férié</th><th>Sup./compl. 1</th><th>Sup./compl. 2</th><th>Sup. 3</th><th>Absences</th><th>Solde CP</th></tr></thead>
+        <tbody>${rows
+          .map(
+            r => `<tr>
+          <td><strong>${name(r.e)}</strong><small>${r.p.extraKind === 'complementary' ? 'heures complémentaires' : r.p.extraKind === 'overtime' ? 'heures supplémentaires' : 'sans majoration calculée'}</small></td>
+          <td>${hours(r.p.night)}</td><td>${hours(r.p.sunday)}</td>
+          <td>${hours(r.p.holiday)}${r.p.holidaysWorked ? `<small>${r.p.holidaysWorked} jour(s)</small>` : ''}</td>
+          <td>${tier(r, 0)}</td><td>${tier(r, 1)}</td><td>${r.p.extraKind === 'overtime' ? hours(r.p.extraTiers[2]) : '—'}</td>
+          <td>${abs(r)}</td>
+          <td>${r.p.cp ? `${String(r.p.cp.remaining).replace('.', ',')} j<small>pris ${r.p.cp.taken} · acquis ${String(r.p.cp.acquired).replace('.', ',')}</small>` : '<small>Compteur non initialisé</small>'}</td>
+        </tr>`
+          )
+          .join('')}</tbody>
+      </table>
+      <p class="footnote">Heures sup. : tranches ${cfg.legalWeeklyHours}→${cfg.overtimeThresholds[0]} h (+${cfg.overtimeRates[0]} %), ${cfg.overtimeThresholds[0]}→${cfg.overtimeThresholds[1]} h (+${cfg.overtimeRates[1]} %), au-delà (+${cfg.overtimeRates[2]} %), par semaine du lundi au dimanche rattachée au mois de son dimanche. Nuit : ${esc(cfg.nightStart)}–${esc(cfg.nightEnd)}. Réalisé utilisé quand il est saisi. Calcul indicatif à faire valider par votre cabinet de paie.</p>`
+      : '';
+  };
+
+  const renderClosing = month => {
+    const isClosed = (state.closedMonths || []).includes(month);
+    $('#month-closing', modal).innerHTML = isClosed
+      ? `<div class="notice"><span><strong>Mois clôturé.</strong> Les services de ce mois ne peuvent plus être modifiés.</span></div>
+         <div class="form-grid">${input('Motif de réouverture', 'reopenReason', '', 'text', 'maxlength="200" id="reopen-reason"')}</div>
+         <div class="form-actions"><button type="button" class="secondary" id="reopen-month">Rouvrir le mois</button></div>`
+      : `<div class="form-actions"><button type="button" class="secondary" id="close-month">Clôturer ce mois (fige le réalisé)</button></div>`;
+    const closeBtn = $('#close-month', modal);
+    if (closeBtn)
+      closeBtn.onclick = async () => {
+        if (!(await askConfirm('Clôturer le mois', `Les services de ${month} ne pourront plus être modifiés sans réouverture motivée. Vérifiez d’abord le réalisé.`, 'Clôturer'))) return;
+        state.closedMonths = [...new Set([...(state.closedMonths || []), month])].sort();
+        state.history = [...(state.history || []), { type: 'Clôture du mois', date: month, note: 'Bilan validé', at: new Date().toISOString() }].slice(-2000);
+        await save();
+        monthlyModal();
+        $('#monthly-form').elements.month.value = month;
+        $('#monthly-form').requestSubmit();
+      };
+    const reopenBtn = $('#reopen-month', modal);
+    if (reopenBtn)
+      reopenBtn.onclick = async () => {
+        const reason = String($('#reopen-reason', modal)?.value || '').trim();
+        if (!reason) return toast('Indiquez le motif de réouverture.', 'warn');
+        state.closedMonths = (state.closedMonths || []).filter(m => m !== month);
+        state.history = [...(state.history || []), { type: 'Réouverture du mois', date: month, note: reason, at: new Date().toISOString() }].slice(-2000);
+        await save();
+        monthlyModal();
+        $('#monthly-form').elements.month.value = month;
+        $('#monthly-form').requestSubmit();
+      };
+  };
+
   const renderMonth = month => {
-    const { rows } = computeMonthStats(month);
+    renderPayroll(month);
+    renderClosing(month);
+    const { rows, from, to } = computeMonthStats(month);
+    const withCost = hasLaborCost(rows.map(r => r.e));
+    const ratio = withCost ? periodLaborRatio(state, from, to) : null;
     if (!rows.length) {
       $('#monthly-results', modal).innerHTML = '<p class="footnote">Aucun employé enregistré.</p>';
       return;
@@ -4293,6 +4600,7 @@ function monthlyModal() {
             <th>Réalisé</th>
             <th>Écart (Réal. − Prévu)</th>
             <th>Repas HCR</th>
+            ${withCost ? '<th>Coût prévu</th><th>Coût réalisé/prévu</th>' : ''}
           </tr>
         </thead>
         <tbody>
@@ -4306,11 +4614,15 @@ function monthlyModal() {
               <td><strong>${hours(r.actual)}</strong></td>
               <td>${r.actual >= r.planned ? '+' : '−'}${hours(Math.abs(r.actual - r.planned))}</td>
               <td>${r.meals}</td>
+              ${withCost ? (Number(r.e.hourlyRate) > 0 ? `<td>${euros(r.plannedCost)}</td><td><strong>${euros(r.effectiveCost)}</strong></td>` : '<td colspan="2"><small>Sans taux</small></td>') : ''}
             </tr>`
             )
             .join('')}
         </tbody>
-      </table>`;
+        ${withCost ? `<tfoot><tr><th colspan="6">Coût salarial estimé du mois</th><td>${euros(rows.reduce((a, r) => a + r.plannedCost, 0))}</td><td><strong>${euros(rows.reduce((a, r) => a + r.effectiveCost, 0))}</strong></td></tr></tfoot>` : ''}
+      </table>
+      ${withCost ? `<p class="footnote">Coût estimé = heures × taux horaire brut${Number(state.settings.employerChargesPercent) ? ` × (1 + ${Number(state.settings.employerChargesPercent)} % de charges)` : ' (charges patronales non renseignées dans Restaurant → Paramètres)'}. Hors primes, majorations et avantages en nature ; ce n’est pas un calcul de paie. « Réalisé/prévu » utilise le réalisé quand il est saisi, sinon le prévu.</p>` : ''}
+      ${ratio ? `<p class="footnote"><strong>Ratio masse salariale / CA : ${ratio.ratio === null ? 'CA non saisi' : `${ratio.ratio.toFixed(1).replace('.', ',')} %`}</strong>${ratio.ratio === null ? ' (Planning → Outils du planning → Chiffre d’affaires).' : ` — CA ${euros(ratio.revenue)} sur ${ratio.days} jour(s), masse salariale ${euros(ratio.cost)} sur ces jours${Number(state.settings.laborRatioTarget) ? ` · objectif ${Number(state.settings.laborRatioTarget)} %` : ''}.`}</p>` : ''}`;
   };
 
   const form = $('#monthly-form');
@@ -4320,6 +4632,7 @@ function monthlyModal() {
   };
   $('#export-monthly-csv', modal).onclick = () => {
     const month = form.elements.month.value;
+    const withCosts = form.elements.withCosts.checked;
     const { rows } = computeMonthStats(month);
     const csvRows = [
       [
@@ -4332,6 +4645,11 @@ function monthlyModal() {
         'Heures réalisées',
         'Écart réalisé vs prévu (h)',
         'Repas HCR estimés',
+        'Taux horaire brut (€)',
+        'Coût prévu estimé (€)',
+        'Coût réalisé/prévu estimé (€)',
+        'CA du mois (€ HT)',
+        'Ratio MS / CA (%)',
       ],
       ...rows.map(r => [
         month,
@@ -4343,10 +4661,66 @@ function monthlyModal() {
         (r.actual / 60).toFixed(2),
         ((r.actual - r.planned) / 60).toFixed(2),
         r.meals,
+        Number(r.e.hourlyRate) > 0 ? Number(r.e.hourlyRate).toFixed(2) : '',
+        Number(r.e.hourlyRate) > 0 ? r.plannedCost.toFixed(2) : '',
+        Number(r.e.hourlyRate) > 0 ? r.effectiveCost.toFixed(2) : '',
+        '',
+        '',
       ]),
     ];
-    download(`bilan-paie-${month}.csv`, encodeCsv(csvRows), 'text/csv;charset=utf-8');
+    const pr = periodLaborRatio(state, monthBounds(month)[0], monthBounds(month)[1]);
+    csvRows.push([
+      month,
+      'Total établissement',
+      '',
+      '',
+      rows.reduce((a, r) => a + r.shiftsCount, 0),
+      (rows.reduce((a, r) => a + r.planned, 0) / 60).toFixed(2),
+      (rows.reduce((a, r) => a + r.actual, 0) / 60).toFixed(2),
+      (rows.reduce((a, r) => a + r.actual - r.planned, 0) / 60).toFixed(2),
+      rows.reduce((a, r) => a + r.meals, 0),
+      '',
+      rows.reduce((a, r) => a + r.plannedCost, 0).toFixed(2),
+      rows.reduce((a, r) => a + r.effectiveCost, 0).toFixed(2),
+      pr.revenue ? pr.revenue.toFixed(2) : '',
+      pr.ratio === null ? '' : pr.ratio.toFixed(1),
+    ]);
+    // Les 9 premières colonnes (heures, repas) ne contiennent aucune donnée financière.
+    const out = withCosts ? csvRows : csvRows.map(r => r.slice(0, 9));
+    download(`bilan-paie-${month}.csv`, encodeCsv(out), 'text/csv;charset=utf-8');
     toast(`Bilan CSV ${month} exporté.`);
+  };
+  $('#export-payroll-csv', modal).onclick = () => {
+    const month = form.elements.month.value;
+    const cfg = payrollSettings(state.settings);
+    const h2 = m => (m / 60).toFixed(2);
+    const types = Object.keys(ABSENCE_TYPES);
+    const csvRows = [
+      [
+        'Mois', 'Salarié', 'Type contrat', 'Heures contrat / sem.', 'Heures travaillées',
+        'dont nuit', 'dont dimanche', 'dont jours fériés', 'Jours fériés travaillés',
+        `Heures sup. ${cfg.legalWeeklyHours}-${cfg.overtimeThresholds[0]} h (+${cfg.overtimeRates[0]} %)`,
+        `Heures sup. ${cfg.overtimeThresholds[0]}-${cfg.overtimeThresholds[1]} h (+${cfg.overtimeRates[1]} %)`,
+        `Heures sup. > ${cfg.overtimeThresholds[1]} h (+${cfg.overtimeRates[2]} %)`,
+        `Heures compl. <= 10 % (+${cfg.complementaryRates[0]} %)`,
+        `Heures compl. > 10 % (+${cfg.complementaryRates[1]} %)`,
+        ...types.map(t => `Absence ${ABSENCE_TYPES[t]} (j${t === 'cp' ? ` ${cfg.cpMode}` : ''})`),
+        'Solde CP estimé (j)', 'Repas HCR',
+      ],
+      ...payrollRows(month).map(({ e, p }) => [
+        month, e.name, CONTRACT_TYPES[e.contractType || 'fulltime'], e.contractHours ?? '', h2(p.worked),
+        h2(p.night), h2(p.sunday), h2(p.holiday), p.holidaysWorked,
+        p.extraKind === 'overtime' ? h2(p.extraTiers[0]) : '',
+        p.extraKind === 'overtime' ? h2(p.extraTiers[1]) : '',
+        p.extraKind === 'overtime' ? h2(p.extraTiers[2]) : '',
+        p.extraKind === 'complementary' ? h2(p.extraTiers[0]) : '',
+        p.extraKind === 'complementary' ? h2(p.extraTiers[1]) : '',
+        ...types.map(t => p.absenceDays[t] || ''),
+        p.cp ? p.cp.remaining : '', p.meals,
+      ]),
+    ];
+    download(`paie-detail-${month}.csv`, encodeCsv(csvRows), 'text/csv;charset=utf-8');
+    toast(`Export paie détaillé ${month} prêt (indicatif).`);
   };
 
   renderMonth(defaultMonth);
@@ -4359,7 +4733,7 @@ async function generateAction() {
   open(
     'Proposer des scénarios de planning',
     `<form id="scenario-form">
-      <p class="footnote" style="margin-top:0;margin-bottom:14px">Les services déjà en place sont intégralement préservés. Comparez plusieurs variantes avant d’en appliquer une.</p>
+      <p class="footnote st-3c9b16">Les services déjà en place sont intégralement préservés. Comparez plusieurs variantes avant d’en appliquer une.</p>
       <div class="form-grid">
         ${select(
           'Période à compléter',
@@ -4402,7 +4776,7 @@ async function generateAction() {
       const scenarios = result.scenarios;
       open(
         'Comparer les scénarios',
-        `<p class="footnote" style="margin-top:0">${
+        `<p class="footnote st-53896a">${
           date
             ? 'Journée du ' + fmt(date)
             : 'Semaine du ' + fmt(week) + ' au ' + fmt(addDays(week, 6))
@@ -4688,6 +5062,27 @@ app.addEventListener('click', async ev => {
     case 'monthly':
       monthlyModal();
       break;
+    case 'revenue':
+      revenueModal();
+      break;
+    case 'events':
+      eventsModal();
+      break;
+    case 'dashboard12':
+      dashboardModal();
+      break;
+    case 'checklists':
+      checklistsModal();
+      break;
+    case 'checklists-edit':
+      checklistsEditModal();
+      break;
+    case 'logbook':
+      logbookModal();
+      break;
+    case 'tips':
+      tipsModal();
+      break;
     case 'onboarding-example':
       open('Exemple fictif', '<p>Cet exemple illustre le planning sans ajouter de données à votre établissement.</p><div class="setting-line"><span><strong>Lundi · Salle</strong><small>Besoin : 11 h 30–15 h, une personne</small></span><span class="pill warning">À pourvoir</span></div><div class="setting-line"><span><strong>Camille · Salle</strong><small>11 h 30–15 h, pause à organiser</small></span><span class="pill">Planifié</span></div><p class="footnote">Après affectation, vérifiez les pauses et le repos avant publication.</p>');
       break;
@@ -4718,7 +5113,11 @@ app.addEventListener('click', async ev => {
     case 'password':
       passwordForm();
       break;
+    case 'recovery-key':
+      await recoveryKeyForm();
+      break;
     case 'general':
+    case 'payroll':
     case 'roles':
     case 'opening':
     case 'requirement':
@@ -4749,7 +5148,7 @@ app.addEventListener('click', async ev => {
       open(
         'Écarts depuis la publication',
         changes.length
-          ? '<ul style="line-height:1.8;font-size:12.5px">' +
+          ? '<ul class="st-0a78e2">' +
               changes.map(x => '<li>' + esc(x) + '</li>').join('') +
               '</ul>'
           : '<p class="footnote">Aucune modification depuis la dernière publication de cette semaine.</p>'
@@ -4870,9 +5269,9 @@ app.addEventListener('click', async ev => {
           .reverse()
           .map(
             x =>
-              `<div class="setting-line"><span><strong>${esc(x.type)}</strong> · ${name(
-                eById(x.employeeId)
-              )} · ${esc(x.date)}</span><small>${esc(
+              `<div class="setting-line"><span><strong>${esc(x.type)}</strong> · ${
+                x.employeeId ? name(eById(x.employeeId)) : esc(x.note || '')
+              } · ${esc(x.date)}</span><small>${esc(
                 new Date(x.at).toLocaleString('fr-FR')
               )}</small></div>`
           )
@@ -5063,11 +5462,81 @@ dialog.addEventListener('click', async ev => {
     const emp = eById(activeEmployeeModalId);
     await exportPdf(`planning-${emp?.name || 'employe'}-${week}.pdf`);
   }
+  if (b.dataset.action === 'gdpr-export') {
+    const emp = eById(activeEmployeeModalId);
+    if (!emp) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      restaurant: state.settings.name,
+      employee: emp,
+      shifts: state.shifts.filter(x => x.employeeId === emp.id),
+      absences: state.absences.filter(x => x.employeeId === emp.id),
+      checklistsSigned: Object.entries(state.checklistLogs || {}).filter(([, v]) => v.by === emp.id).map(([k]) => k),
+    };
+    const safe = emp.name.normalize('NFD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'salarie';
+    download(`donnees-${safe}.json`, JSON.stringify(payload, null, 2), 'application/json');
+    toast('Données du salarié exportées (fichier en clair : à remettre en main propre).');
+  }
+  if (b.dataset.action === 'gdpr-delete') {
+    const emp = eById(activeEmployeeModalId);
+    if (!emp) return;
+    dialog.close();
+    if (
+      !(await askConfirm(
+        'Supprimer définitivement',
+        `${emp.name}, ses services et ses absences seront effacés de cet ordinateur (les sauvegardes déjà faites ne changent pas). Les éléments de paie doivent souvent être conservés plusieurs années : exportez-les avant si nécessaire.`,
+        'Supprimer',
+        true
+      ))
+    )
+      return;
+    state.employees = state.employees.filter(x => x.id !== emp.id);
+    state.shifts = state.shifts.filter(x => x.employeeId !== emp.id);
+    state.absences = state.absences.filter(x => x.employeeId !== emp.id);
+    if (await save()) toast('Salarié et données associées supprimés.');
+  }
+  if (b.dataset.action === 'ics-individual') {
+    const emp = eById(activeEmployeeModalId);
+    if (!emp) return;
+    const until = addDays(week, 56);
+    const own = state.shifts.filter(x => x.employeeId === emp.id && x.date >= week && x.date < until);
+    if (!own.length) return toast('Aucun service sur les 8 prochaines semaines.', 'warn');
+    const safe = emp.name.normalize('NFD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'salarie';
+    download(`planning-${safe}-${week}.ics`, buildIcs({ employee: emp, shifts: own, restaurant: state.settings.name }), 'text/calendar;charset=utf-8');
+    toast(`${own.length} service(s) exporté(s) : envoyez le fichier au salarié, il l’ouvre sur son téléphone.`);
+  }
 });
 
 dialog.addEventListener('close', () => {
   activeEmployeeModalId = '';
 });
+
+// Verrouillage automatique après inactivité (Restaurant → Paramètres ; 0 = désactivé).
+let idleTimer = null;
+function armAutoLock() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  const minutesIdle = Number(state?.settings?.autoLockMinutes ?? 10);
+  if (!state || !(minutesIdle > 0)) return;
+  idleTimer = setTimeout(lockAfterIdle, minutesIdle * 60000);
+  idleTimer?.unref?.(); // sans effet dans le navigateur ; ne retient pas Node pendant les tests
+}
+async function lockAfterIdle() {
+  if (!state) return;
+  if (saveStatus === 'saving') {
+    idleTimer = setTimeout(lockAfterIdle, 5000);
+    idleTimer?.unref?.();
+    return;
+  }
+  try {
+    await api('logout', 'POST', {});
+  } finally {
+    location.reload();
+  }
+}
+for (const evName of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+  document.addEventListener(evName, armAutoLock, { passive: true, capture: true });
+}
 
 // Raccourcis clavier globaux (Annuler / Rétablir)
 document.addEventListener('keydown', ev => {
@@ -5198,7 +5667,7 @@ function renderDemoExpiredScreen(msg = DEMO_CONTACT_MESSAGE) {
   if (dialog.open) dialog.close();
   if (confirmDialog.open) confirmDialog.close();
   app.innerHTML = `
-    <div class="login" style="max-width:490px">
+    <div class="login st-6afcad">
       <div class="login-brand">R</div>
       <div class="eyebrow">VERSION DÉMO EXPIRÉE</div>
       <h1>Période d’essai terminée<span class="accent">.</span></h1>
@@ -5292,8 +5761,41 @@ async function start() {
             }</button>
             <p id="login-error" role="alert"></p>
           </form>
+          ${
+            status.initialized && status.hasRecovery
+              ? '<button type="button" class="text-button" id="forgot-password">Mot de passe oublié ? Utiliser la clé de secours</button>'
+              : ''
+          }
           <div class="brand-credit">${esc(COPYRIGHT_SIGNATURE)}</div>
         </div>`;
+      const forgot = $('#forgot-password');
+      if (forgot) {
+        forgot.onclick = () => {
+          $('#login').outerHTML = `<form id="recover">
+            ${input('Clé de secours', 'code', '', 'text', 'required autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"')}
+            ${input('Nouveau mot de passe (10 caractères minimum)', 'newPassword', '', 'password', 'required minlength="10" maxlength="256" autocomplete="new-password"')}
+            ${input('Confirmer le nouveau mot de passe', 'confirm', '', 'password', 'required minlength="10" maxlength="256" autocomplete="new-password"')}
+            <button class="primary">Choisir ce nouveau mot de passe</button>
+            <p id="login-error" role="alert"></p>
+          </form>`;
+          forgot.remove();
+          $('#recover').onsubmit = async ev => {
+            ev.preventDefault();
+            const f = new FormData(ev.target);
+            if (f.get('newPassword') !== f.get('confirm')) {
+              $('#login-error').textContent = 'Les deux mots de passe ne correspondent pas.';
+              return;
+            }
+            try {
+              await api('recover', 'POST', { code: f.get('code'), newPassword: f.get('newPassword') });
+              await start();
+              toast('Nouveau mot de passe enregistré. La clé de secours reste valable.');
+            } catch (e) {
+              $('#login-error').textContent = e.message;
+            }
+          };
+        };
+      }
       $('#login').onsubmit = async ev => {
         ev.preventDefault();
         const f = new FormData(ev.target);
@@ -5323,5 +5825,32 @@ async function start() {
     )}</p><div class="brand-credit">${esc(COPYRIGHT_SIGNATURE)}</div></div>`;
   }
 }
+
+bindModules({
+  get $() { return $; },
+  get activeMonthStr() { return activeMonthStr; },
+  get dateStr() { return dateStr; },
+  get days() { return days; },
+  get dialog() { return dialog; },
+  get download() { return download; },
+  get eById() { return eById; },
+  get encodeCsv() { return encodeCsv; },
+  get esc() { return esc; },
+  get euros() { return euros; },
+  get fmt() { return fmt; },
+  get hours() { return hours; },
+  get id() { return id; },
+  get input() { return input; },
+  get modal() { return modal; },
+  get monthShortLabel() { return monthShortLabel; },
+  get name() { return name; },
+  get open() { return open; },
+  get opt() { return opt; },
+  get save() { return save; },
+  get select() { return select; },
+  get state() { return state; },
+  get toast() { return toast; },
+  get week() { return week; },
+});
 
 start();

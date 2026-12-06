@@ -452,11 +452,19 @@ export function checkShift(s, employee, shifts, absences, settings = {}) {
   return issues;
 }
 
+// Besoins habituels (par jour de semaine) + renforts d'événements datés.
+export function requirementsFor(state) {
+  const extra = (state.events || [])
+    .filter(ev => ev && ev.date && ev.role && Number(ev.count) > 0 && ev.start && ev.end)
+    .map(ev => ({ id: `ev-${ev.id}`, date: ev.date, role: ev.role, start: ev.start, end: ev.end, count: Number(ev.count) }));
+  return [...(state.requirements || []), ...extra];
+}
+
 export function coverage(requirements, shifts, date, settings = {}) {
   const results = [];
   if ((settings.closures || []).some(c => c.date === date)) return results;
   const base = midnight(date);
-  for (const r of requirements.filter(x => x.weekday === day(date))) {
+  for (const r of requirements.filter(x => (x.date ? x.date === date : x.weekday === day(date)))) {
     const rs = base + minutes(r.start);
     const re = base + minutes(r.end) + (minutes(r.end) <= minutes(r.start) ? 1440 : 0);
     const relevant = shifts
@@ -490,7 +498,7 @@ export function generate(state, week, { date = null, variant = 0, objective = 'b
 
   for (let i = 0; i < (date ? 1 : 7); i++) {
     const currentDate = date || addDays(week, i);
-    for (const req of state.requirements.filter(r => r.weekday === day(currentDate))) {
+    for (const req of requirementsFor(state).filter(r => (r.date ? r.date === currentDate : r.weekday === day(currentDate)))) {
       const missing = coverage([req], shifts, currentDate, state.settings);
       for (const gap of missing) {
         const dayOffset = Math.floor(gap.start / 1440);
@@ -567,7 +575,7 @@ export function generate(state, week, { date = null, variant = 0, objective = 'b
         }
       }
     }
-    gaps.push(...coverage(state.requirements, shifts, currentDate, state.settings));
+    gaps.push(...coverage(requirementsFor(state), shifts, currentDate, state.settings));
   }
 
   const warnings = added.flatMap(s =>
@@ -1148,4 +1156,60 @@ export function analyzeStaffing(state, week) {
     overtimeBreakdown,
     recommendations,
   };
+}
+
+// Coût salarial estimé : taux horaire brut × (1 + charges patronales %).
+export function hourlyCost(employee = {}, settings = {}) {
+  const rate = Number(employee?.hourlyRate);
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  const charges = Math.max(0, Number(settings?.employerChargesPercent) || 0);
+  return rate * (1 + charges / 100);
+}
+
+export function laborCost(minutesWorked, employee, settings) {
+  const m = Number(minutesWorked) || 0;
+  return Math.round(((m / 60) * hourlyCost(employee, settings)) * 100) / 100;
+}
+
+export const hasLaborCost = (employees = []) => employees.some(e => Number(e?.hourlyRate) > 0);
+
+// Chiffre d'affaires du jour : réel s'il est saisi, sinon prévu.
+export function dayRevenue(revenue = {}, date) {
+  const r = revenue?.[date];
+  const actual = Number(r?.actual);
+  const forecast = Number(r?.forecast);
+  if (actual > 0) return { amount: actual, kind: 'actual' };
+  if (forecast > 0) return { amount: forecast, kind: 'forecast' };
+  return { amount: 0, kind: null };
+}
+
+export const shiftEffectiveMinutes = s =>
+  s.actualStart && s.actualEnd
+    ? duration(s.actualStart, s.actualEnd, s.actualPause)
+    : duration(s.start, s.end, s.pause);
+
+export function laborRatio(cost, revenue) {
+  const r = Number(revenue);
+  if (!(r > 0)) return null;
+  return Math.round((Number(cost || 0) / r) * 1000) / 10;
+}
+
+// Ratio masse salariale / CA sur [from, to[ : seuls les jours avec un CA sont comptés.
+export function periodLaborRatio(state, from, to) {
+  const byId = new Map((state.employees || []).map(e => [e.id, e]));
+  let cost = 0;
+  let revenue = 0;
+  let days = 0;
+  for (let d = from; d < to; d = addDays(d, 1)) {
+    const { amount } = dayRevenue(state.revenue, d);
+    if (!amount) continue;
+    days += 1;
+    revenue += amount;
+    for (const s of state.shifts || []) {
+      if (s.date !== d) continue;
+      cost += laborCost(shiftEffectiveMinutes(s), byId.get(s.employeeId), state.settings);
+    }
+  }
+  cost = Math.round(cost * 100) / 100;
+  return { cost, revenue, days, ratio: laborRatio(cost, revenue) };
 }
