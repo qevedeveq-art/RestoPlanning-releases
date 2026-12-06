@@ -1,5 +1,5 @@
 {
-  "version": "1.1.8",
-  "date": "2026-12-06T22:11:40.533Z",
-  "notes": "- Dependabot: group monthly updates, handle major Actions upgrades manually\n- Bump electron from 45.5.0 to 45.6.1\n- Move workflow actions to Node 24 releases (pinned); update handoff notes\n"
+  "version": "1.1.9",
+  "date": "2026-12-06T22:20:05.939Z",
+  "notes": "- Use download-artifact v7 (Node 24)\n"
 }
