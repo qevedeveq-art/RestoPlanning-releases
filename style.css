@@ -1153,7 +1153,7 @@ button.legal-emp:hover { text-decoration: underline; }
 /* Schedule Weekly Table */
 .schedule-wrap {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
   overflow: auto;
   max-height: calc(100dvh - 250px);
@@ -1169,8 +1169,8 @@ button.legal-emp:hover { text-decoration: underline; }
 
 .schedule th,
 .schedule td {
-  border-bottom: 1px solid #ebf0ea;
-  border-right: 1px solid #ebf0ea;
+  border-bottom: 1px solid #cfdacd;
+  border-right: 1px solid #cfdacd;
   padding: 10px 9px;
   vertical-align: top;
   text-align: left;
@@ -1181,9 +1181,10 @@ button.legal-emp:hover { text-decoration: underline; }
   top: 0;
   z-index: 6;
   font-size: 10px;
-  color: var(--ink-muted);
+  color: var(--ink-soft);
   letter-spacing: 0.7px;
-  background: #fafbf9;
+  background: #eef2ec;
+  border-bottom: 1px solid #b9c7b8;
   padding: 12px 10px;
 }
 
@@ -1272,11 +1273,11 @@ button.legal-emp:hover { text-decoration: underline; }
 
 .schedule tfoot th,
 .schedule tfoot td {
-  background: #f8faf7;
+  background: #f1f5f0;
   font-size: 11px;
   font-weight: 700;
-  color: var(--ink-soft);
-  border-top: 2px solid var(--border);
+  color: var(--ink);
+  border-top: 2px solid #b9c7b8;
 }
 
 .schedule tfoot th {
@@ -2228,12 +2229,17 @@ textarea {
   .schedule thead th { padding: 4px; }
   .schedule thead th:first-child, .schedule tbody th, .schedule tfoot th { width: 128px; }
 }
-.coverage-panel { margin-top: 14px; padding: 14px 16px; }
-.coverage-panel .panel-title { margin-bottom: 10px; }
-.coverage-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
-.coverage-day { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 12px; }
-.coverage-day .pill { align-self: flex-start; }
-.coverage-day .text-button { font-size: 10.5px; padding: 0; align-self: flex-start; }
+.coverage-panel { margin-top: 8px; padding: 6px 10px; }
+.coverage-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.coverage-head h3 { margin: 0; font-size: 12px; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.5px; }
+.coverage-panel .footnote { margin: 4px 0 0; font-size: 10.5px; }
+.coverage-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.coverage-day { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 11px; }
+.coverage-day.is-ok { flex-direction: row; align-items: center; gap: 5px; }
+.coverage-day .pill { align-self: flex-start; padding: 0 6px; font-size: 10px; }
+.coverage-day .coverage-pills { gap: 2px; }
+.coverage-day .gap-btn { padding: 1px 5px; font-size: 10px; }
+.coverage-day .text-button { font-size: 10px; padding: 0; align-self: flex-start; }
 @media (max-width: 920px) {
   .schedule { min-width: 760px; }
   .coverage-days { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2409,14 +2415,15 @@ textarea {
 
 @media screen {
   /* Planning : lignes plus lisibles */
-  .schedule th, .schedule td { border-right: 1px solid #d9e1d6; border-bottom: 1px solid #cfd9cb; }
-  .schedule thead th { border-bottom: 2px solid #b9c7b4; }
-  .schedule tbody th { border-right: 2px solid #cfd9cb; }
-  .schedule td.total:not(.month-col), .schedule thead th:nth-last-child(2), .schedule tfoot td:nth-last-child(2) { border-left: 2px solid #cfd9cb; }
-  .schedule tfoot th, .schedule tfoot td { border-top: 2px solid #b9c7b4; }
+  .schedule th, .schedule td { border-right: 1px solid #bfcdbc; border-bottom: 1px solid #b7c6b3; }
+  .schedule thead th { border-bottom: 2px solid #98ad93; background: #eaf0e8; color: var(--ink-soft); }
+  .schedule tbody th { border-right: 2px solid #a9bba5; }
+  .schedule td.total:not(.month-col), .schedule thead th:nth-last-child(2), .schedule tfoot td:nth-last-child(2) { border-left: 2px solid #a9bba5; }
+  .schedule tfoot th, .schedule tfoot td { border-top: 2px solid #98ad93; color: var(--ink); }
   .schedule tbody tr:nth-child(even) > th,
-  .schedule tbody tr:nth-child(even) > td:not(.cell-unavailable):not(.cell-closed):not(.is-today) { background-color: #f7f9f5; }
-  .schedule tbody tr:hover > th, .schedule tbody tr:hover > td { box-shadow: inset 0 1px 0 #9fb49a, inset 0 -1px 0 #9fb49a; }
+  .schedule tbody tr:nth-child(even) > td:not(.cell-unavailable):not(.cell-closed):not(.is-today) { background-color: #f3f6f1; }
+  .schedule tbody tr:hover > th, .schedule tbody tr:hover > td { box-shadow: inset 0 1px 0 #7f9879, inset 0 -1px 0 #7f9879; }
+  .schedule-wrap { border-color: #a9bba5; }
   .schedule .person strong { font-weight: 700; }
 
   /* Boutons des cases : toujours visibles, colonne à droite de la case */
@@ -2612,3 +2619,6 @@ button.danger { color: #b42318; border-color: #f0c2bd; }
   .schedule .shift strong { white-space: normal; overflow: visible; text-overflow: clip; line-height: 13px; }
   .schedule .shift-top { align-items: flex-start; }
 }
+
+/* Formulaire de service : jours où la modification s'applique */
+.apply-days .is-twin { font-weight: 700; color: var(--primary); }

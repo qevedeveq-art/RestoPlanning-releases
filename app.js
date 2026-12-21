@@ -412,7 +412,7 @@ function gaps() {
 }
 
 function renderCoverageByDay(closuresSet) {
-  const head = total => `<div class="panel-title"><div><div class="eyebrow">À PLANIFIER · SOUS LE PLANNING</div><h2>Couverture des besoins${total ? ` (${total} manque${total > 1 ? 's' : ''})` : ''}</h2></div></div>`;
+  const head = total => `<div class="coverage-head"><h3>Couverture des besoins</h3>${total ? `<span class="pill warning">${total} manque${total > 1 ? 's' : ''}</span>` : ''}</div>`;
   if (!state.requirements.length) {
     return `<section class="panel coverage-panel">${head(0)}<p class="footnote">Aucun besoin par poste configuré. <button type="button" class="text-button" data-action="requirement">Ajouter un besoin</button></p></section>`;
   }
@@ -420,12 +420,12 @@ function renderCoverageByDay(closuresSet) {
   const cols = Array.from({ length: 7 }, (_, i) => {
     const d = addDays(week, i);
     const label = `<strong>${short[day(d)]} ${fmt(d)}</strong>`;
-    if (closuresSet.has(d)) return `<div class="coverage-day">${label}<span class="pill muted">Fermé</span></div>`;
+    if (closuresSet.has(d)) return `<div class="coverage-day is-ok">${label}<span class="pill muted">Fermé</span></div>`;
     const missing = coverage(requirementsFor(state), state.shifts, d, state.settings).filter(
       g => roleFilter === 'all' || g.role === roleFilter
     );
     total += missing.reduce((a, g) => a + g.missing, 0);
-    if (!missing.length) return `<div class="coverage-day">${label}<span class="pill success">✓ Complet</span></div>`;
+    if (!missing.length) return `<div class="coverage-day is-ok">${label}<span class="pill success">✓</span></div>`;
     return `<div class="coverage-day">${label}<div class="coverage-pills">${missing
       .map(g => {
         const key = `${addDays(d, Math.floor(g.start / 1440))}|${esc(g.role)}|${clock(g.start)}|${clock(g.end)}`;
@@ -1635,7 +1635,6 @@ function planning() {
         : ''
     }
     ${published ? `<p class="footnote" role="status">Publié sur cet ordinateur${publishedDate ? ` le ${esc(new Date(publishedDate).toLocaleString('fr-FR'))}` : ''}. ${snapshot ? (changedSincePublication ? `${changedSincePublication} modification(s) de service depuis la publication.` : 'Aucune modification de service depuis la publication.') : 'Version publiée précédente indisponible.'}</p>` : ''}
-    ${renderLegalWarningsPanel({ compact: true })}
     <p class="footnote">Astuce : cliquez sur <strong>⚡ Plages types</strong> sous un salarié pour remplir sa semaine, sur <strong>⧉</strong> dans une case pour dupliquer les horaires d’une personne, ou sur <strong>⧉</strong> en haut d’une colonne pour dupliquer un jour entier.</p>`;
 }
 
@@ -2470,6 +2469,19 @@ function employeeForm(e = {}) {
   };
 }
 
+// Service du même salarié, au même horaire et au même poste, sur une autre date
+function findSameShift(ref, date, shifts = state.shifts) {
+  return shifts.find(
+    x =>
+      x.id !== ref.id &&
+      x.date === date &&
+      x.employeeId === ref.employeeId &&
+      x.start === ref.start &&
+      x.end === ref.end &&
+      x.role === ref.role
+  );
+}
+
 function shiftForm(s = {}, afterSave = null) {
   if (!state.employees.some(e => e.active)) {
     return toast('Ajoutez d’abord un employé actif dans l’onglet Équipe.', 'warn');
@@ -2556,7 +2568,20 @@ function shiftForm(s = {}, afterSave = null) {
                   }).join('')}
                 </div>
               </div>`
-            : ''
+            : `<div class="st-002535 apply-days">
+                <label>Appliquer aussi cette modification aux autres jours de la semaine</label>
+                <div class="checks st-0f9ed7">
+                  ${Array.from({ length: 7 }, (_, idx) => {
+                    const d = addDays(week, idx);
+                    if (d === s.date) return `<label><input type="checkbox" checked disabled> ${short[day(d)]}</label>`;
+                    const twin = findSameShift(s, d);
+                    return `<label${twin ? ' class="is-twin" title="Même horaire déjà planifié ce jour-là"' : ''}><input type="checkbox" name="applyDates" value="${d}" ${
+                      twin ? 'checked' : ''
+                    }> ${short[day(d)]}${twin ? ' ✓' : ''}</label>`;
+                  }).join('')}
+                </div>
+                <p class="footnote">✓ : même horaire déjà planifié ce jour-là, il sera remplacé par la modification. Un jour coché sans ✓ reçoit un nouveau service.</p>
+              </div>`
         }
         <input type="hidden" name="addCoupureEvening" value="0">
         <input type="hidden" name="eveningStart" value="18:30">
@@ -2896,14 +2921,27 @@ function shiftForm(s = {}, afterSave = null) {
       }
     }
 
-    const simulatedShifts = isEdit
+    let simulatedShifts = isEdit
       ? state.shifts.map(x => (x.id === s.id ? newItems[0] : x))
       : [...state.shifts, ...newItems];
+    let propagated = 0;
+    if (isEdit) {
+      const applyDates = $$('input[name="applyDates"]:checked', form)
+        .map(c => c.value)
+        .filter(d => d !== v.date);
+      const { id: _id, date: _date, actualStart, actualEnd, actualPause, actualReason, actualVerified, ...planned } = v;
+      for (const d of applyDates) {
+        const twin = findSameShift(s, d, simulatedShifts);
+        if (twin) simulatedShifts = simulatedShifts.map(x => (x.id === twin.id ? { ...x, ...planned } : x));
+        else simulatedShifts.push({ ...planned, id: id(), date: d });
+        propagated++;
+      }
+    }
 
     state.shifts = simulatedShifts;
     dialog.close();
     if (await save()) {
-      toast(isEdit ? 'Service mis à jour.' : `${newItems.length} service(s) enregistré(s).`);
+      toast(isEdit ? (propagated ? `Service mis à jour sur ${propagated + 1} jours.` : 'Service mis à jour.') : `${newItems.length} service(s) enregistré(s).`);
       if (afterSave) afterSave();
     }
   };
